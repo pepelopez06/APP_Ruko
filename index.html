@@ -80,6 +80,7 @@
         );
         const Icons = {
             Dumbbell: () => <Svg><path d="m14.5 9.5 5 5"/><path d="m5 14.5 5 5"/><path d="m11.5 13.5 2-2"/><path d="m7 17 2-2"/><path d="m15 9 2-2"/><path d="m9 15 2-2"/><path d="m13 11 2-2"/><path d="M4 15.5V20h4.5l11.5-11.5-4.5-4.5Z"/></Svg>,
+            Users: () => <Svg><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></Svg>,
             Apple: () => <Svg><path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"/><path d="M10 2c1 .5 2 2 2 5"/></Svg>,
             Utensils: () => <Svg><path d="M18 2v6a3 3 0 0 1-3 3 3 3 0 0 1-3-3V2"/><path d="M15 2v20"/><path d="M18 22H6"/><path d="M6 2v10a3 3 0 0 0 3 3 3 3 0 0 0 3-3V2"/></Svg>,
             TrendingUp: () => <Svg><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></Svg>,
@@ -124,7 +125,7 @@
                     if (isApi && !publica && (r.status === 401 || r.status === 403)) {
                         r.clone().json().then(d => {
                             if (d && d.codigo === 'TOKEN') window.dispatchEvent(new CustomEvent('ruko-logout'));
-                            if (d && (d.codigo === 'GYM_NONE' || d.codigo === 'GYM_INACTIVE')) window.dispatchEvent(new CustomEvent('ruko-gym', { detail: d.codigo }));
+                            if (d && ['GYM_NONE', 'GYM_INACTIVE', 'BAJA', 'CUOTA_VENCIDA'].includes(d.codigo)) window.dispatchEvent(new CustomEvent('ruko-gym', { detail: d.codigo }));
                         }).catch(() => {});
                     }
                     return r;
@@ -1850,7 +1851,7 @@
                 selEx: 'Elegí el ejercicio', noExDay: 'Este día no tiene ejercicios', progEmpty: 'Anotá los kilos que usás en cada ejercicio y acá vas a ver cómo mejorás.', chartLabel: 'Tu mejor peso del día (kg)',
                 saveErr: 'No se pudo guardar. Revisá la conexión con el servidor.', dayDone: '¡Día completado!', attendanceMarked: 'Tu asistencia de hoy quedó marcada.', planFree: 'Gratis', planPro: 'Pro', welcome: '¡Bienvenido a RUKO!', aboutYou: 'Contanos sobre vos', aboutYouSub: 'Los usamos para calcular tus calorías y macros. Después los podés cambiar en Ajustes.', letsGo: '¡Empezar!', skip: 'Saltar introducción', fillData: 'Completá peso, altura y edad con valores válidos.', newDay: 'Nuevo día', trialLeft: 'Prueba gratis: te quedan {n} días', trialLeft1: 'Prueba gratis: te queda 1 día', planTrial: 'Prueba', trialEnded: 'Tu prueba gratis terminó', trialEndedSub: 'Para seguir usando RUKO activá el plan Pro. Tus rutinas, tu progreso y tus datos siguen guardados.', perMonth: 'por mes', payInc1: 'Rutinas y días ilimitados', payInc2: 'Nutrición con base de alimentos y marcas', payInc3: 'Progreso y gráficos de cargas', payInc4: 'Sincronizado en todos tus dispositivos', payBtn: 'Activar Pro por WhatsApp', payNoWa: 'Escribinos para activar tu plan Pro.', payAlias: 'Alias para transferir', payCopy: 'Copiar', copied: '¡Copiado!', payDone: 'Ya pagué, actualizar', payChecking: 'Revisando...', payStill: 'Todavía no vemos tu pago. Puede demorar unos minutos.', payWaMsg: 'Hola! Quiero activar RUKO Pro. Mi usuario es {u}.', delDay: 'Eliminar día', delDayConfirm: '¿Eliminar este día y todos sus ejercicios? No se puede deshacer.', dayDeleted: 'Día eliminado', dupDay: 'Duplicar día', dayCopied: 'Día duplicado', copyWord: 'copia', noRoom: 'No hay lugar: el máximo es 7 días. Eliminá algún día primero.', presets: 'Rutinas listas', presetsSub: 'Elegí una y se agrega a tus días. Después podés cambiar ejercicios y series.', usePreset: 'Usar esta rutina', presetAdded: 'Rutina agregada a tus días', daysWord: 'días', addEx: 'Agregar ejercicio', added: 'Agregado', today: 'Hoy', completed: 'Completado', thisWeek: 'esta semana', statMax: 'Mejor marca', statSessions: 'Entrenos', statGain: 'Mejora', hello: 'Hola', navTraining: 'Rutina', navNutrition: 'Nutrición', navProgress: 'Progreso', navTimer: 'Cronómetro', settings: 'Ajustes', logout: 'Salir',
                 yourName: 'Tu Nombre', password: 'Contraseña', login: 'Iniciar Sesión', register: 'Registrarse', noAcc: '¿No tenés cuenta? Registrate acá', haveAcc: '¿Ya tenés cuenta? Iniciá sesión',
-                gymCode: 'Código de tu gimnasio', gymCodeIn: 'Código de gimnasio', gateTitle: 'Ingresá el código de tu gimnasio', gateSub: 'RUKO es solo para alumnos de gimnasios. Pedile el código a tu gimnasio.', gateBtn: 'Continuar', inactiveTitle: 'Tu gimnasio no está activo', inactiveSub: 'Consultá con tu gimnasio. Tus datos están guardados y no se pierden.', retry: 'Reintentar', gymTitle: 'Mi gimnasio', gymMember: 'Sos parte de', gymNone: 'Usás RUKO por tu cuenta. Si tu gimnasio te dio un código, ingresalo acá.', gymJoin: 'Unirme', gymLeave: 'Salir del gimnasio', gymLeaveAsk: '¿Salir del gimnasio? Seguís usando RUKO con tus mismos datos.', gymBad: 'Código inválido.', gymErr: 'No se pudo completar. Probá de nuevo.',
+                gymCode: 'Código de tu gimnasio', gymCodeIn: 'Código de gimnasio', gateTitle: 'Ingresá el código de tu gimnasio', gateSub: 'RUKO es solo para alumnos de gimnasios. Pedile el código a tu gimnasio.', gateBtn: 'Continuar', inactiveTitle: 'Tu gimnasio no está activo', inactiveSub: 'Consultá con tu gimnasio. Tus datos están guardados y no se pierden.', retry: 'Reintentar', navPanel: 'Gimnasio', pnTodos: 'Todos', pnGracia: 'En gracia', pnVencidas: 'Vencidas', pnBajas: 'Bajas', pnSinFecha: 'Sin fecha', pnProfes: 'Profesores', pnMis: 'Mis alumnos', pnVacio: 'No hay nadie para mostrar acá.', pnVacioProf: 'Todavía no tenés alumnos asignados.', pnUltima: 'Última asistencia', pnNunca: 'Sin asistencias', pnHaceDias: 'hace {n} d', pnHoy: 'hoy', pnSinCuota: 'Sin fecha de cuota', pnRenovar: '+30 días', pnFecha: 'Fijar fecha', pnGuardar: 'Guardar', pnBaja: 'Dar de baja', pnReactivar: 'Reactivar', pnHacerProf: 'Hacer profesor', pnHacerAlu: 'Pasar a alumno', pnProfAsig: 'Profesor', pnSinAsignar: 'Sin asignar', pnConfirmaBaja: '¿Dar de baja a {n}? No va a poder usar la app hasta que lo reactives.', pnError: 'No se pudo completar. Probá de nuevo.', pnCargando: 'Cargando…', roleDueno: 'Dueño', roleProfesor: 'Profesor', roleAlumno: 'Alumno', stBaja: 'Baja', stAlDia: 'Al día', stGracia: 'En gracia', stVencida: 'Vencida', stSinFecha: 'Sin fecha', bajaTitle: 'Tu acceso fue dado de baja', bajaSub: 'Consultá con tu gimnasio. Tus datos están guardados.', cuotaTitle: 'Tu cuota venció', cuotaSub: 'Consultá con tu gimnasio para renovarla. Tus datos están guardados y no se pierden.', graciaMsg: 'Tu cuota venció. Te quedan {n} días para renovarla.', graciaMsg1: 'Tu cuota venció. Te queda 1 día para renovarla.', privGym: 'Al unirte, tu gimnasio puede ver tu cuota y tu asistencia.', cuotaHasta: 'Cuota hasta', gymTitle: 'Mi gimnasio', gymMember: 'Sos parte de', gymNone: 'Usás RUKO por tu cuenta. Si tu gimnasio te dio un código, ingresalo acá.', gymJoin: 'Unirme', gymLeave: 'Salir del gimnasio', gymLeaveAsk: '¿Salir del gimnasio? Seguís usando RUKO con tus mismos datos.', gymBad: 'Código inválido.', gymErr: 'No se pudo completar. Probá de nuevo.',
                 errCreds: 'Credenciales inválidas.', errConn: 'No se pudo conectar con el servidor.', regOk: '¡Registrado con éxito! Ahora inicia sesión.', regErr: 'Error al registrarse.',
                 tmSub: 'Sigue corriendo aunque uses el resto de la app', start: 'Iniciar', pause: 'Pausar', resume: 'Continuar', reset: 'Reiniciar', lap: 'Vuelta', laps: 'Vueltas',
                 running: 'Cronómetro en marcha', paused: 'Cronómetro en pausa', noLaps: 'Todavía no hay vueltas.',
@@ -1881,7 +1882,7 @@
                 selEx: 'Escolha o exercício', noExDay: 'Este dia não tem exercícios', progEmpty: 'Anote os quilos que usa em cada exercício e aqui você vê sua evolução.', chartLabel: 'Seu melhor peso do dia (kg)',
                 saveErr: 'Não foi possível salvar. Verifique a conexão com o servidor.', dayDone: 'Dia concluído!', attendanceMarked: 'Sua presença de hoje foi marcada.', planFree: 'Grátis', planPro: 'Pro', welcome: 'Bem-vindo ao RUKO!', aboutYou: 'Conte sobre você', aboutYouSub: 'Usamos para calcular suas calorias e macros. Depois você pode alterá-los em Configurações.', letsGo: 'Começar!', skip: 'Pular introdução', fillData: 'Preencha peso, altura e idade com valores válidos.', newDay: 'Novo dia', trialLeft: 'Teste grátis: faltam {n} dias', trialLeft1: 'Teste grátis: falta 1 dia', planTrial: 'Teste', trialEnded: 'Seu teste grátis acabou', trialEndedSub: 'Para continuar usando o RUKO ative o plano Pro. Seus treinos, progresso e dados continuam salvos.', perMonth: 'por mês', payInc1: 'Treinos e dias ilimitados', payInc2: 'Nutrição com base de alimentos e marcas', payInc3: 'Progresso e gráficos de cargas', payInc4: 'Sincronizado em todos os seus dispositivos', payBtn: 'Ativar Pro pelo WhatsApp', payNoWa: 'Fale com a gente para ativar seu plano Pro.', payAlias: 'Alias para transferir', payCopy: 'Copiar', copied: 'Copiado!', payDone: 'Já paguei, atualizar', payChecking: 'Verificando...', payStill: 'Ainda não vimos seu pagamento. Pode levar alguns minutos.', payWaMsg: 'Olá! Quero ativar o RUKO Pro. Meu usuário é {u}.', delDay: 'Excluir dia', delDayConfirm: 'Excluir este dia e todos os seus exercícios? Não dá para desfazer.', dayDeleted: 'Dia excluído', dupDay: 'Duplicar dia', dayCopied: 'Dia duplicado', copyWord: 'cópia', noRoom: 'Sem espaço: o máximo é 7 dias. Exclua um dia primeiro.', presets: 'Treinos prontos', presetsSub: 'Escolha um e ele é adicionado aos seus dias. Depois você pode mudar exercícios e séries.', usePreset: 'Usar este treino', presetAdded: 'Treino adicionado aos seus dias', daysWord: 'dias', addEx: 'Adicionar exercício', added: 'Adicionado', today: 'Hoje', completed: 'Concluído', thisWeek: 'esta semana', statMax: 'Melhor marca', statSessions: 'Treinos', statGain: 'Evolução', hello: 'Olá', navTraining: 'Treino', navNutrition: 'Nutrição', navProgress: 'Progresso', navTimer: 'Cronômetro', settings: 'Configurações', logout: 'Sair',
                 yourName: 'Seu Nome', password: 'Senha', login: 'Entrar', register: 'Cadastrar', noAcc: 'Não tem conta? Cadastre-se aqui', haveAcc: 'Já tem conta? Entre',
-                gymCode: 'Código da sua academia', gymCodeIn: 'Código da academia', gateTitle: 'Digite o código da sua academia', gateSub: 'O RUKO é só para alunos de academias. Peça o código à sua academia.', gateBtn: 'Continuar', inactiveTitle: 'Sua academia não está ativa', inactiveSub: 'Fale com a sua academia. Seus dados estão guardados e não se perdem.', retry: 'Tentar de novo', gymTitle: 'Minha academia', gymMember: 'Você faz parte de', gymNone: 'Você usa o RUKO por conta própria. Se sua academia deu um código, digite aqui.', gymJoin: 'Entrar', gymLeave: 'Sair da academia', gymLeaveAsk: 'Sair da academia? Você continua usando o RUKO com os mesmos dados.', gymBad: 'Código inválido.', gymErr: 'Não foi possível concluir. Tente de novo.',
+                gymCode: 'Código da sua academia', gymCodeIn: 'Código da academia', gateTitle: 'Digite o código da sua academia', gateSub: 'O RUKO é só para alunos de academias. Peça o código à sua academia.', gateBtn: 'Continuar', inactiveTitle: 'Sua academia não está ativa', inactiveSub: 'Fale com a sua academia. Seus dados estão guardados e não se perdem.', retry: 'Tentar de novo', navPanel: 'Academia', pnTodos: 'Todos', pnGracia: 'Em carência', pnVencidas: 'Vencidas', pnBajas: 'Desligados', pnSinFecha: 'Sem data', pnProfes: 'Professores', pnMis: 'Meus alunos', pnVacio: 'Ninguém para mostrar aqui.', pnVacioProf: 'Você ainda não tem alunos atribuídos.', pnUltima: 'Última presença', pnNunca: 'Sem presenças', pnHaceDias: 'há {n} d', pnHoy: 'hoje', pnSinCuota: 'Sem data de mensalidade', pnRenovar: '+30 dias', pnFecha: 'Definir data', pnGuardar: 'Salvar', pnBaja: 'Desligar', pnReactivar: 'Reativar', pnHacerProf: 'Tornar professor', pnHacerAlu: 'Passar a aluno', pnProfAsig: 'Professor', pnSinAsignar: 'Sem atribuir', pnConfirmaBaja: 'Desligar {n}? Não poderá usar o app até você reativar.', pnError: 'Não foi possível concluir. Tente de novo.', pnCargando: 'Carregando…', roleDueno: 'Dono', roleProfesor: 'Professor', roleAlumno: 'Aluno', stBaja: 'Desligado', stAlDia: 'Em dia', stGracia: 'Em carência', stVencida: 'Vencida', stSinFecha: 'Sem data', bajaTitle: 'Seu acesso foi desligado', bajaSub: 'Fale com a sua academia. Seus dados estão guardados.', cuotaTitle: 'Sua mensalidade venceu', cuotaSub: 'Fale com a sua academia para renovar. Seus dados estão guardados e não se perdem.', graciaMsg: 'Sua mensalidade venceu. Restam {n} dias para renovar.', graciaMsg1: 'Sua mensalidade venceu. Resta 1 dia para renovar.', privGym: 'Ao entrar, sua academia pode ver sua mensalidade e sua presença.', cuotaHasta: 'Mensalidade até', gymTitle: 'Minha academia', gymMember: 'Você faz parte de', gymNone: 'Você usa o RUKO por conta própria. Se sua academia deu um código, digite aqui.', gymJoin: 'Entrar', gymLeave: 'Sair da academia', gymLeaveAsk: 'Sair da academia? Você continua usando o RUKO com os mesmos dados.', gymBad: 'Código inválido.', gymErr: 'Não foi possível concluir. Tente de novo.',
                 errCreds: 'Credenciais inválidas.', errConn: 'Não foi possível conectar ao servidor.', regOk: 'Cadastro concluído! Agora faça login.', regErr: 'Erro ao cadastrar.',
                 tmSub: 'Continua contando enquanto você usa o resto do app', start: 'Iniciar', pause: 'Pausar', resume: 'Continuar', reset: 'Zerar', lap: 'Volta', laps: 'Voltas',
                 running: 'Cronômetro em andamento', paused: 'Cronômetro pausado', noLaps: 'Ainda não há voltas.',
@@ -1912,7 +1913,7 @@
                 selEx: 'Pick an exercise', noExDay: 'This day has no exercises', progEmpty: "Log the weight you use in each exercise and you'll see your improvement here.", chartLabel: 'Your best weight that day (kg)',
                 saveErr: 'Could not save. Check the server connection.', dayDone: 'Day completed!', attendanceMarked: "Today's attendance has been marked.", planFree: 'Free', planPro: 'Pro', welcome: 'Welcome to RUKO!', aboutYou: 'Tell us about you', aboutYouSub: "We use them to calculate your calories and macros. You can change them later in Settings.", letsGo: "Let's go!", skip: 'Skip intro', fillData: 'Enter a valid weight, height and age.', newDay: 'New day', trialLeft: 'Free trial: {n} days left', trialLeft1: 'Free trial: 1 day left', planTrial: 'Trial', trialEnded: 'Your free trial has ended', trialEndedSub: 'Activate the Pro plan to keep using RUKO. Your routines, progress and data are still saved.', perMonth: 'per month', payInc1: 'Unlimited routines and days', payInc2: 'Nutrition with food and brand database', payInc3: 'Progress and load charts', payInc4: 'Synced across all your devices', payBtn: 'Activate Pro via WhatsApp', payNoWa: 'Contact us to activate your Pro plan.', payAlias: 'Alias to transfer', payCopy: 'Copy', copied: 'Copied!', payDone: 'I already paid, refresh', payChecking: 'Checking...', payStill: 'We do not see your payment yet. It may take a few minutes.', payWaMsg: 'Hi! I want to activate RUKO Pro. My username is {u}.', delDay: 'Delete day', delDayConfirm: 'Delete this day and all its exercises? This cannot be undone.', dayDeleted: 'Day deleted', dupDay: 'Duplicate day', dayCopied: 'Day duplicated', copyWord: 'copy', noRoom: 'No room: the maximum is 7 days. Delete a day first.', presets: 'Ready-made routines', presetsSub: 'Pick one and it is added to your days. You can change exercises and sets afterwards.', usePreset: 'Use this routine', presetAdded: 'Routine added to your days', daysWord: 'days', addEx: 'Add exercise', added: 'Added', today: 'Today', completed: 'Completed', thisWeek: 'this week', statMax: 'Personal best', statSessions: 'Workouts', statGain: 'Gain', hello: 'Hi', navTraining: 'Workout', navNutrition: 'Nutrition', navProgress: 'Progress', navTimer: 'Stopwatch', settings: 'Settings', logout: 'Log out',
                 yourName: 'Your Name', password: 'Password', login: 'Log In', register: 'Sign Up', noAcc: "Don't have an account? Sign up here", haveAcc: 'Already have an account? Log in',
-                gymCode: 'Your gym code', gymCodeIn: 'Gym code', gateTitle: 'Enter your gym code', gateSub: 'RUKO is only for gym members. Ask your gym for the code.', gateBtn: 'Continue', inactiveTitle: 'Your gym is not active', inactiveSub: 'Talk to your gym. Your data is saved and will not be lost.', retry: 'Try again', gymTitle: 'My gym', gymMember: 'You are part of', gymNone: 'You use RUKO on your own. If your gym gave you a code, enter it here.', gymJoin: 'Join', gymLeave: 'Leave gym', gymLeaveAsk: 'Leave the gym? You keep using RUKO with the same data.', gymBad: 'Invalid code.', gymErr: 'Could not complete. Try again.',
+                gymCode: 'Your gym code', gymCodeIn: 'Gym code', gateTitle: 'Enter your gym code', gateSub: 'RUKO is only for gym members. Ask your gym for the code.', gateBtn: 'Continue', inactiveTitle: 'Your gym is not active', inactiveSub: 'Talk to your gym. Your data is saved and will not be lost.', retry: 'Try again', navPanel: 'Gym', pnTodos: 'All', pnGracia: 'Grace period', pnVencidas: 'Overdue', pnBajas: 'Suspended', pnSinFecha: 'No date', pnProfes: 'Coaches', pnMis: 'My students', pnVacio: 'Nobody to show here.', pnVacioProf: 'You have no assigned students yet.', pnUltima: 'Last visit', pnNunca: 'No visits', pnHaceDias: '{n} d ago', pnHoy: 'today', pnSinCuota: 'No fee date', pnRenovar: '+30 days', pnFecha: 'Set date', pnGuardar: 'Save', pnBaja: 'Suspend', pnReactivar: 'Reactivate', pnHacerProf: 'Make coach', pnHacerAlu: 'Make student', pnProfAsig: 'Coach', pnSinAsignar: 'Unassigned', pnConfirmaBaja: 'Suspend {n}? They will not be able to use the app until you reactivate them.', pnError: 'Could not complete. Try again.', pnCargando: 'Loading…', roleDueno: 'Owner', roleProfesor: 'Coach', roleAlumno: 'Student', stBaja: 'Suspended', stAlDia: 'Paid', stGracia: 'Grace period', stVencida: 'Overdue', stSinFecha: 'No date', bajaTitle: 'Your access was suspended', bajaSub: 'Talk to your gym. Your data is saved.', cuotaTitle: 'Your fee is overdue', cuotaSub: 'Talk to your gym to renew it. Your data is saved and will not be lost.', graciaMsg: 'Your fee is overdue. You have {n} days left to renew it.', graciaMsg1: 'Your fee is overdue. You have 1 day left to renew it.', privGym: 'By joining, your gym can see your fee status and attendance.', cuotaHasta: 'Fee paid until', gymTitle: 'My gym', gymMember: 'You are part of', gymNone: 'You use RUKO on your own. If your gym gave you a code, enter it here.', gymJoin: 'Join', gymLeave: 'Leave gym', gymLeaveAsk: 'Leave the gym? You keep using RUKO with the same data.', gymBad: 'Invalid code.', gymErr: 'Could not complete. Try again.',
                 errCreds: 'Invalid credentials.', errConn: 'Could not connect to the server.', regOk: 'Signed up successfully! Now log in.', regErr: 'Sign-up error.',
                 tmSub: 'Keeps running while you use the rest of the app', start: 'Start', pause: 'Pause', resume: 'Resume', reset: 'Reset', lap: 'Lap', laps: 'Laps',
                 running: 'Stopwatch running', paused: 'Stopwatch paused', noLaps: 'No laps yet.',
@@ -2295,6 +2296,8 @@
                         <div className={`${CARD} p-5 space-y-2`}>
                             <h2 className="text-lg font-bold text-white">{t('gymTitle')}</h2>
                             <p className="text-sm text-graphite-300">{t('gymMember')} <span className="text-neon-500 font-black">{usuario.gimnasio.nombre}</span></p>
+                            {usuario.rol && usuario.rol !== 'alumno' && <p className="text-xs font-bold text-graphite-400 uppercase tracking-wide">{usuario.rol === 'dueno' ? t('roleDueno') : t('roleProfesor')}</p>}
+                            {(!usuario.rol || usuario.rol === 'alumno') && usuario.cuotaHasta && <p className="text-xs text-graphite-400">{t('cuotaHasta')} <span className="font-bold text-white">{fmtFecha(usuario.cuotaHasta)}</span></p>}
                         </div>
                     )}
 
@@ -2349,6 +2352,155 @@
         // ====================================================
 
         // ====================================================
+        // PANEL DEL GIMNASIO (dueño y profesor)
+        // ====================================================
+        const fmtFecha = (s) => (s ? String(s).split('-').reverse().join('/') : '');
+
+        const PanelTab = ({ usuario }) => {
+            const { t } = useT();
+            const [data, setData] = useState(null);
+            const [err, setErr] = useState(null);
+            const [filtro, setFiltro] = useState('todos');
+            const [abierto, setAbierto] = useState(null);
+            const [fecha, setFecha] = useState('');
+            const [busy, setBusy] = useState(false);
+            const json = { 'Content-Type': 'application/json' };
+
+            const cargar = () => fetch('/api/gimnasio/panel')
+                .then(async (r) => {
+                    const d = await r.json().catch(() => null);
+                    if (r.ok && d) { setData(d); setErr(null); } else setErr(t('pnError'));
+                })
+                .catch(() => setErr(t('pnError')));
+            useEffect(() => { cargar(); }, []);
+
+            const accion = (url, body) => {
+                setBusy(true);
+                return fetch(url, { method: 'PUT', headers: json, body: JSON.stringify(body) })
+                    .then(async (r) => { if (!r.ok) throw new Error('x'); await cargar(); })
+                    .catch(() => setErr(t('pnError')))
+                    .finally(() => setBusy(false));
+            };
+
+            if (!data) return <p className="text-sm text-graphite-400">{err || t('pnCargando')}</p>;
+
+            const esDueno = data.rol === 'dueno';
+            const miembros = data.miembros;
+            const alumnos = miembros.filter(m => m.rol === 'alumno');
+            const staff = miembros.filter(m => m.rol !== 'alumno');
+            const cuentas = {
+                todos: alumnos.length,
+                gracia: alumnos.filter(m => !m.baja && m.cuotaEstado === 'gracia').length,
+                vencidas: alumnos.filter(m => !m.baja && m.cuotaEstado === 'vencida').length,
+                bajas: miembros.filter(m => m.baja).length,
+                sinfecha: alumnos.filter(m => !m.baja && m.cuotaEstado === 'sin_fecha').length,
+                profes: staff.length,
+            };
+            const lista = miembros.filter(m => {
+                if (!esDueno) return true;
+                if (filtro === 'todos') return m.rol === 'alumno';
+                if (filtro === 'gracia') return m.rol === 'alumno' && !m.baja && m.cuotaEstado === 'gracia';
+                if (filtro === 'vencidas') return m.rol === 'alumno' && !m.baja && m.cuotaEstado === 'vencida';
+                if (filtro === 'bajas') return m.baja;
+                if (filtro === 'sinfecha') return m.rol === 'alumno' && !m.baja && m.cuotaEstado === 'sin_fecha';
+                if (filtro === 'profes') return m.rol !== 'alumno';
+                return true;
+            });
+            const chips = [['todos', t('pnTodos')], ['gracia', t('pnGracia')], ['vencidas', t('pnVencidas')], ['sinfecha', t('pnSinFecha')], ['bajas', t('pnBajas')], ['profes', t('pnProfes')]];
+            const profesores = miembros.filter(m => (m.rol === 'profesor' || m.rol === 'dueno') && !m.baja);
+
+            const estado = (m) => {
+                if (m.baja) return { txt: t('stBaja'), cls: 'bg-red-500/15 text-red-300' };
+                if (m.rol !== 'alumno') return { txt: m.rol === 'dueno' ? t('roleDueno') : t('roleProfesor'), cls: 'bg-neon-500/15 text-neon-500' };
+                if (m.cuotaEstado === 'al_dia') return { txt: t('stAlDia'), cls: 'bg-neon-500/15 text-neon-500' };
+                if (m.cuotaEstado === 'gracia') return { txt: t('stGracia'), cls: 'bg-yellow-500/15 text-yellow-300' };
+                if (m.cuotaEstado === 'vencida') return { txt: t('stVencida'), cls: 'bg-red-500/15 text-red-300' };
+                return { txt: t('stSinFecha'), cls: 'bg-graphite-700 text-graphite-300' };
+            };
+            const ultima = (m) => {
+                if (m.diasSinAsistir === null) return t('pnNunca');
+                return `${t('pnUltima')}: ${m.diasSinAsistir === 0 ? t('pnHoy') : t('pnHaceDias').replace('{n}', m.diasSinAsistir)}`;
+            };
+
+            return (
+                <div className="space-y-4">
+                    <div>
+                        <h2 className="text-2xl font-black text-white">{esDueno ? data.gimnasio.nombre : t('pnMis')}</h2>
+                        {esDueno && <p className="text-xs text-graphite-400 mt-1">{cuentas.todos} · {t('roleAlumno')}</p>}
+                    </div>
+                    {err && <p className="text-xs font-semibold text-red-400">{err}</p>}
+
+                    {esDueno && (
+                        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+                            {chips.map(([id, label]) => (
+                                <button key={id} onClick={() => { setFiltro(id); setAbierto(null); }}
+                                    className={`shrink-0 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${filtro === id ? 'bg-neon-500 text-ink border-neon-500' : 'bg-graphite-800 text-graphite-300 border-graphite-700'}`}>
+                                    {label} <span className="opacity-70">{cuentas[id]}</span>
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    {lista.length === 0 && <p className="text-sm text-graphite-400">{esDueno ? t('pnVacio') : t('pnVacioProf')}</p>}
+
+                    <div className="space-y-2">
+                        {lista.map((m) => {
+                            const st = estado(m);
+                            const open = esDueno && abierto === m.id;
+                            return (
+                                <div key={m.id} className={`${CARD} p-4`}>
+                                    <button onClick={() => { if (!esDueno || m.rol === 'dueno') return; setAbierto(open ? null : m.id); setFecha(m.cuotaHasta || ''); }}
+                                        className={`w-full text-left ${esDueno && m.rol !== 'dueno' ? 'cursor-pointer' : 'cursor-default'}`}>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <p className="font-bold text-white truncate">{m.nombre}</p>
+                                            <span className={`shrink-0 text-[10px] font-black uppercase tracking-wide px-2 py-1 rounded-full ${st.cls}`}>{st.txt}</span>
+                                        </div>
+                                        <p className="text-xs text-graphite-400 mt-1">
+                                            {m.rol === 'alumno' && (m.cuotaHasta ? `${t('cuotaHasta')} ${fmtFecha(m.cuotaHasta)}` : t('pnSinCuota'))}
+                                            {m.rol === 'alumno' && ' · '}{m.rol === 'alumno' ? ultima(m) : (m.rol === 'profesor' ? t('roleProfesor') : t('roleDueno'))}
+                                        </p>
+                                        {m.rol === 'alumno' && m.profesorNombre && esDueno && <p className="text-xs text-graphite-500 mt-0.5">{t('pnProfAsig')}: {m.profesorNombre}</p>}
+                                    </button>
+
+                                    {open && (
+                                        <div className="mt-3 pt-3 border-t border-graphite-700 space-y-3">
+                                            {m.rol === 'alumno' && (
+                                                <>
+                                                    <div className="flex gap-2">
+                                                        <button disabled={busy} onClick={() => accion(`/api/gimnasio/miembros/${m.id}/cuota`, { sumarDias: 30 })} className={`flex-1 ${BTN_NEON} py-2.5 rounded-xl text-sm`}>{t('pnRenovar')}</button>
+                                                    </div>
+                                                    <div className="flex gap-2">
+                                                        <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={`flex-1 ${INPUT} px-3 py-2 text-sm`} />
+                                                        <button disabled={busy || !fecha} onClick={() => accion(`/api/gimnasio/miembros/${m.id}/cuota`, { hasta: fecha })} className="px-4 rounded-xl text-sm font-bold bg-graphite-900 border border-graphite-700 text-white cursor-pointer">{t('pnGuardar')}</button>
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[11px] text-graphite-400 mb-1">{t('pnProfAsig')}</label>
+                                                        <select value={m.profesorId || ''} disabled={busy}
+                                                            onChange={(e) => accion(`/api/gimnasio/miembros/${m.id}/profesor`, { profesorId: e.target.value ? Number(e.target.value) : null })}
+                                                            className={`w-full ${INPUT} px-3 py-2 text-sm`}>
+                                                            <option value="">{t('pnSinAsignar')}</option>
+                                                            {profesores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                                                        </select>
+                                                    </div>
+                                                </>
+                                            )}
+                                            <div className="flex gap-2 flex-wrap">
+                                                <button disabled={busy} onClick={() => accion(`/api/gimnasio/miembros/${m.id}/rol`, { rol: m.rol === 'alumno' ? 'profesor' : 'alumno' })}
+                                                    className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-graphite-900 border border-graphite-700 text-graphite-200 cursor-pointer">{m.rol === 'alumno' ? t('pnHacerProf') : t('pnHacerAlu')}</button>
+                                                <button disabled={busy} onClick={() => { if (m.baja || window.confirm(t('pnConfirmaBaja').replace('{n}', m.nombre))) accion(`/api/gimnasio/miembros/${m.id}/baja`, { baja: !m.baja }); }}
+                                                    className={`flex-1 py-2.5 rounded-xl text-xs font-bold border cursor-pointer ${m.baja ? 'bg-neon-500 text-ink border-neon-500' : 'bg-red-500/10 text-red-300 border-red-500/30'}`}>{m.baja ? t('pnReactivar') : t('pnBaja')}</button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            );
+        };
+
+        // ====================================================
         // ACCESO: hay que pertenecer a un gimnasio activo
         // ====================================================
         const GymGate = ({ usuario, onJoined, onLogout }) => {
@@ -2378,6 +2530,7 @@
                             <p className="text-sm text-graphite-400">{t('gateSub')}</p>
                             <input type="text" value={codigo} onChange={(e) => setCodigo(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off" placeholder={t('gymCodeIn')}
                                 className={`w-full ${INPUT} px-4 py-3 text-sm`} />
+                            <p className="text-[11px] text-graphite-500 leading-snug">{t('privGym')}</p>
                             {msg && <p className="text-xs font-semibold text-red-400">{msg}</p>}
                             <button type="submit" disabled={busy} className={`w-full ${BTN_NEON} py-3 rounded-xl text-sm`}>{t('gateBtn')}</button>
                         </div>
@@ -2387,16 +2540,17 @@
             );
         };
 
-        const GymInactive = ({ usuario, onRetry, onLogout, checking }) => {
+        const GymInactive = ({ usuario, kind = 'gym', onRetry, onLogout, checking }) => {
             const { t } = useT();
+            const K = { gym: ['inactiveTitle', 'inactiveSub'], baja: ['bajaTitle', 'bajaSub'], cuota: ['cuotaTitle', 'cuotaSub'] }[kind] || ['inactiveTitle', 'inactiveSub'];
             return (
                 <div className="min-h-[100dvh] bg-graphite-950 font-sans flex items-center justify-center p-5">
                     <div className="w-full max-w-sm space-y-4 fade-up">
                         <p className="text-3xl font-black tracking-tight text-neon-500 text-center">RUKO</p>
                         <div className={`${CARD} p-5 space-y-3`}>
-                            <h1 className="text-xl font-black text-white leading-tight">{t('inactiveTitle')}</h1>
+                            <h1 className="text-xl font-black text-white leading-tight">{t(K[0])}</h1>
                             {usuario.gimnasio && <p className="text-sm font-bold text-neon-500">{usuario.gimnasio.nombre}</p>}
-                            <p className="text-sm text-graphite-400">{t('inactiveSub')}</p>
+                            <p className="text-sm text-graphite-400">{t(K[1])}</p>
                             <button onClick={onRetry} disabled={checking} className={`w-full ${BTN_NEON} py-3 rounded-xl text-sm`}>{t('retry')}</button>
                         </div>
                         <button onClick={onLogout} className="w-full text-xs text-graphite-500 underline cursor-pointer">{t('logout')}</button>
@@ -2458,6 +2612,8 @@
                             setUsuario(prev => {
                                 if (!prev || prev.Id !== id) return prev;
                                 const next = { ...prev, ...srv };
+                                const bloqueado = !next.gimnasio || next.gimnasio.activo === false || (next.baja && next.rol !== 'dueno') || (next.rol === 'alumno' && next.cuotaEstado === 'vencida');
+                                if (!bloqueado) setGymBlock(null);
                                 if (JSON.stringify(next) === JSON.stringify(prev)) return prev;
                                 localStorage.setItem('fitpro_usuario', JSON.stringify(next));
                                 return next;
@@ -2583,6 +2739,7 @@
                                         <input type="text" placeholder={t('gymCode')} value={codigoInput} onChange={e => setCodigoInput(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off" required
                                             className="w-full bg-graphite-800 p-3 rounded-lg border border-graphite-700 text-sm outline-none focus:border-neon-500" />
                                     )}
+                                    {!esLogin && <p className="text-[11px] text-graphite-500 leading-snug">{t('privGym')}</p>}
                                     <button type="submit" className={`w-full ${BTN_NEON} p-3 rounded-lg text-sm`}>{esLogin ? t('login') : t('register')}</button>
                                     <p className="text-xs text-center text-graphite-400 cursor-pointer pt-2 hover:text-neon-500"
                                         onClick={() => { setPantallaAuth(esLogin ? 'registro' : 'login'); setNombreInput(''); setPasswordInput(''); setCodigoInput(''); }}>
@@ -2603,10 +2760,13 @@
                     </LangCtx.Provider>
                 );
             }
-            if (usuario.gimnasio.activo === false || gymBlock === 'GYM_INACTIVE') {
+            const tipoBloqueo = (usuario.gimnasio.activo === false || gymBlock === 'GYM_INACTIVE') ? 'gym'
+                : (gymBlock === 'BAJA' || (usuario.baja && usuario.rol !== 'dueno')) ? 'baja'
+                : (gymBlock === 'CUOTA_VENCIDA' || (usuario.rol === 'alumno' && usuario.cuotaEstado === 'vencida')) ? 'cuota' : null;
+            if (tipoBloqueo) {
                 return (
                     <LangCtx.Provider value={ctx}>
-                        <GymInactive usuario={usuario} onRetry={reintentarGym} onLogout={handleLogout} checking={checkingGym} />
+                        <GymInactive usuario={usuario} kind={tipoBloqueo} onRetry={reintentarGym} onLogout={handleLogout} checking={checkingGym} />
                     </LangCtx.Provider>
                 );
             }
@@ -2616,6 +2776,7 @@
                 { id: 'nutrition', label: t('navNutrition'), Icon: Icons.Flame },
                 { id: 'progress', label: t('navProgress'), Icon: Icons.TrendingUp },
                 { id: 'timer', label: t('navTimer'), Icon: Icons.Timer },
+                ...((usuario.rol === 'dueno' || usuario.rol === 'profesor') ? [{ id: 'panel', label: t('navPanel'), Icon: Icons.Users }] : []),
             ];
             const bannerLabel = crono.running ? t('running') : t('paused');
 
@@ -2671,11 +2832,17 @@
                                 )}
                             </header>
 
+                            {usuario.rol === 'alumno' && usuario.cuotaEstado === 'gracia' && (
+                                <div className="bg-yellow-500/10 border-b border-yellow-500/30 px-4 py-2 text-center text-xs font-semibold text-yellow-300">
+                                    {usuario.graciaRestante === 1 ? t('graciaMsg1') : t('graciaMsg').replace('{n}', usuario.graciaRestante)}
+                                </div>
+                            )}
                             <main key={activeTab} className="max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 fade-up">
                                 {activeTab === 'training' && <TrainingTab usuario={usuario} />}
                                 {activeTab === 'nutrition' && <NutritionTab usuario={usuario} setUsuario={setUsuario} />}
                                 {activeTab === 'progress' && <ProgressTab usuario={usuario} />}
                                 {activeTab === 'timer' && <TimerTab crono={crono} />}
+                                {activeTab === 'panel' && (usuario.rol === 'dueno' || usuario.rol === 'profesor') && <PanelTab usuario={usuario} />}
                                 {activeTab === 'settings' && (
                                     <SettingsTab usuario={usuario} setUsuario={setUsuario} theme={theme} setTheme={setTheme}
                                         lang={lang} setLang={setLang} notif={notif} toggleNotif={toggleNotif} onLogout={handleLogout} />

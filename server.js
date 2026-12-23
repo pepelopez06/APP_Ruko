@@ -70,6 +70,13 @@ const listo = (async () => {
         await pool.query('ALTER TABLE Gimnasios ENABLE ROW LEVEL SECURITY');
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS GimnasioId INT REFERENCES Gimnasios(Id) ON DELETE SET NULL');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_usuarios_gimnasio ON Usuarios (GimnasioId)');
+        // Roles (alumno / profesor / dueno), cuota, baja y profesor asignado
+        await pool.query("ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Rol TEXT NOT NULL DEFAULT 'alumno'");
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS CuotaHasta DATE');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Baja BOOLEAN NOT NULL DEFAULT FALSE');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS ProfesorId INT REFERENCES Usuarios(Id) ON DELETE SET NULL');
+        await pool.query('ALTER TABLE Gimnasios ADD COLUMN IF NOT EXISTS DiasGracia INT NOT NULL DEFAULT 5');
+        await pool.query('CREATE INDEX IF NOT EXISTS idx_usuarios_profesor ON Usuarios (ProfesorId)');
     } catch (e) { console.error('No se pudieron preparar las tablas de gimnasios:', e.message); }
     // Cualquier contraseña que siga guardada en texto plano pasa a hash
     try {
@@ -183,6 +190,13 @@ const normalizarUsuario = (u) => {
     const actividad = u.actividad || u.Actividad;
     const objetivo = u.objetivo || u.Objetivo;
     const foto = u.foto || u.Foto || null;
+    const rol = u.rol || u.Rol || 'alumno';
+    const cuotaTxt = u.cuotatxt || u.CuotaTxt || null;
+    const atraso = (u.atraso === null || u.atraso === undefined) ? null : Number(u.atraso);
+    const gracia = Number(u.gracia !== undefined && u.gracia !== null ? u.gracia : 5);
+    let cuotaEstado = 'sin_fecha';
+    if (atraso !== null) cuotaEstado = atraso <= 0 ? 'al_dia' : (atraso <= gracia ? 'gracia' : 'vencida');
+    const graciaRestante = cuotaEstado === 'gracia' ? gracia - atraso : null;
     return {
         id, Id: id,
         nombre, Nombre: nombre,
@@ -193,10 +207,17 @@ const normalizarUsuario = (u) => {
         objetivo, Objetivo: objetivo,
         foto, Foto: foto,
         gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre, activo: (u.gimnasioactivo !== undefined ? u.gimnasioactivo : u.GimnasioActivo) !== false } : null,
+        rol, baja: !!(u.baja || u.Baja), cuotaHasta: cuotaTxt || null, cuotaEstado, graciaRestante,
         acceso: true
     };
 };
-const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, (SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre, (SELECT g.Activo FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioActivo';
+const HOY_SQL = "(now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date";
+const COLUMNAS_USUARIO = "Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, Rol, Baja, "
+    + "to_char(CuotaHasta, 'YYYY-MM-DD') AS CuotaTxt, "
+    + "(CASE WHEN CuotaHasta IS NULL THEN NULL ELSE (" + HOY_SQL + " - CuotaHasta) END) AS Atraso, "
+    + "(SELECT g.DiasGracia FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS Gracia, "
+    + "(SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre, "
+    + "(SELECT g.Activo FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioActivo";
 
 const falla = (res, err, mensaje, codigo = 500) => {
     console.error(mensaje + ':', err && err.message ? err.message : err);
@@ -318,17 +339,26 @@ const estadoCache = new Map(); // uid -> { e, t }
 const estadoDe = async (uid) => {
     const c = estadoCache.get(uid);
     if (c && Date.now() - c.t < 15000) return c.e;
-    const r = await pool.query('SELECT u.GimnasioId AS gid, g.Activo AS activo FROM Usuarios u LEFT JOIN Gimnasios g ON g.Id = u.GimnasioId WHERE u.Id = $1', [uid]);
+    const r = await pool.query(
+        'SELECT u.GimnasioId AS gid, g.Activo AS activo, u.Rol AS rol, u.Baja AS baja, g.DiasGracia AS gracia, '
+        + '(CASE WHEN u.CuotaHasta IS NULL THEN NULL ELSE (' + HOY_SQL + ' - u.CuotaHasta) END) AS atraso '
+        + 'FROM Usuarios u LEFT JOIN Gimnasios g ON g.Id = u.GimnasioId WHERE u.Id = $1', [uid]);
     if (r.rows.length === 0) return null; // usuario inexistente
     const x = r.rows[0];
-    const e = !x.gid ? 'GYM_NONE' : (x.activo === false ? 'GYM_INACTIVE' : 'OK');
+    let e = 'OK';
+    if (!x.gid) e = 'GYM_NONE';
+    else if (x.activo === false) e = 'GYM_INACTIVE';
+    else if (x.baja && x.rol !== 'dueno') e = 'BAJA';
+    else if (x.rol === 'alumno' && x.atraso !== null && Number(x.atraso) > Number(x.gracia === null ? 5 : x.gracia)) e = 'CUOTA_VENCIDA';
     if (estadoCache.size > 5000) estadoCache.clear();
     estadoCache.set(uid, { e, t: Date.now() });
     return e;
 };
 const MENSAJES_GYM = {
     GYM_NONE: 'Ingresá el código de tu gimnasio para usar RUKO.',
-    GYM_INACTIVE: 'Tu gimnasio no está activo. Consultá con tu gimnasio.'
+    GYM_INACTIVE: 'Tu gimnasio no está activo. Consultá con tu gimnasio.',
+    BAJA: 'Tu acceso fue dado de baja. Consultá con tu gimnasio.',
+    CUOTA_VENCIDA: 'Tu cuota venció. Consultá con tu gimnasio para renovarla.'
 };
 
 app.use('/api', async (req, res, next) => {
@@ -757,6 +787,124 @@ app.post('/api/historial-cargas', async (req, res) => {
     } catch (error) {
         falla(res, error, 'Error al guardar el historial de cargas');
     }
+});
+
+// ==========================================
+// PANEL DEL GIMNASIO (dueño y profesores)
+// ==========================================
+const rolDe = async (uid) => {
+    const r = await pool.query('SELECT Rol, GimnasioId FROM Usuarios WHERE Id = $1', [uid]);
+    const x = r.rows[0];
+    return x ? { rol: x.rol || x.Rol, gid: x.gimnasioid || x.GimnasioId } : null;
+};
+// Deja pasar solo a quien tenga alguno de esos roles dentro de su gimnasio
+const soloRol = (...roles) => async (req, res, next) => {
+    try {
+        const c = await rolDe(req.uid);
+        if (!c || !c.gid || !roles.includes(c.rol)) return res.status(403).json({ error: 'No permitido.' });
+        req.gid = c.gid; req.rol = c.rol;
+        next();
+    } catch (err) { falla(res, err, 'Error de servidor'); }
+};
+const miembroDeMiGimnasio = async (req, idTexto) => {
+    const id = entero(idTexto, 1, 2147483647);
+    if (id === null) return null;
+    const r = await pool.query('SELECT Id, Rol FROM Usuarios WHERE Id = $1 AND GimnasioId = $2', [id, req.gid]);
+    return r.rows[0] ? { id: r.rows[0].id || r.rows[0].Id, rol: r.rows[0].rol || r.rows[0].Rol } : null;
+};
+
+app.get('/api/gimnasio/panel', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const g = await pool.query('SELECT Id, Nombre, DiasGracia FROM Gimnasios WHERE Id = $1', [req.gid]);
+        const filtroProf = req.rol === 'profesor' ? ' AND u.ProfesorId = $2' : '';
+        const params = req.rol === 'profesor' ? [req.gid, req.uid] : [req.gid];
+        const r = await pool.query(
+            'SELECT u.Id, u.Nombre, u.Rol, u.Baja, u.ProfesorId, p.Nombre AS ProfesorNombre, '
+            + "to_char(u.CuotaHasta, 'YYYY-MM-DD') AS CuotaTxt, "
+            + '(CASE WHEN u.CuotaHasta IS NULL THEN NULL ELSE (' + HOY_SQL + ' - u.CuotaHasta) END) AS Atraso, '
+            + "(SELECT to_char(MAX(a.Fecha), 'YYYY-MM-DD') FROM AsistenciaGimnasio a WHERE a.UsuarioId = u.Id AND a.Asistio) AS Ultima, "
+            + '(SELECT (' + HOY_SQL + ' - MAX(a.Fecha)) FROM AsistenciaGimnasio a WHERE a.UsuarioId = u.Id AND a.Asistio) AS DiasSin '
+            + 'FROM Usuarios u LEFT JOIN Usuarios p ON p.Id = u.ProfesorId '
+            + 'WHERE u.GimnasioId = $1' + filtroProf + " ORDER BY CASE u.Rol WHEN 'dueno' THEN 0 WHEN 'profesor' THEN 1 ELSE 2 END, u.Nombre ASC",
+            params);
+        const gracia = Number((g.rows[0] && (g.rows[0].diasgracia || g.rows[0].DiasGracia)) || 5);
+        const miembros = r.rows.map((x) => {
+            const atraso = x.atraso === null || x.atraso === undefined ? null : Number(x.atraso);
+            let cuotaEstado = 'sin_fecha';
+            if (atraso !== null) cuotaEstado = atraso <= 0 ? 'al_dia' : (atraso <= gracia ? 'gracia' : 'vencida');
+            return {
+                id: x.id, nombre: x.nombre, rol: x.rol, baja: !!x.baja,
+                profesorId: x.profesorid || null, profesorNombre: x.profesornombre || null,
+                cuotaHasta: x.cuotatxt || null, cuotaEstado,
+                ultimaAsistencia: x.ultima || null, diasSinAsistir: x.diassin === null || x.diassin === undefined ? null : Number(x.diassin)
+            };
+        });
+        res.json({ gimnasio: { id: g.rows[0].id, nombre: g.rows[0].nombre, diasGracia: gracia }, rol: req.rol, miembros });
+    } catch (err) {
+        falla(res, err, 'No se pudo cargar el panel');
+    }
+});
+
+// Renovar la cuota: suma días desde hoy (o desde el vencimiento si todavía no venció), o fija una fecha
+app.put('/api/gimnasio/miembros/:id/cuota', soloRol('dueno'), async (req, res) => {
+    try {
+        const m = await miembroDeMiGimnasio(req, req.params.id);
+        if (!m || m.rol !== 'alumno') return res.status(404).json({ error: 'Alumno no encontrado.' });
+        const { sumarDias, hasta } = req.body;
+        if (sumarDias !== undefined) {
+            const n = entero(sumarDias, 1, 400);
+            if (n === null) return res.status(400).json({ error: 'Cantidad de días inválida.' });
+            await pool.query('UPDATE Usuarios SET CuotaHasta = GREATEST(COALESCE(CuotaHasta, ' + HOY_SQL + '), ' + HOY_SQL + ') + $1::int WHERE Id = $2', [n, m.id]);
+        } else if (hasta === null) {
+            await pool.query('UPDATE Usuarios SET CuotaHasta = NULL WHERE Id = $1', [m.id]);
+        } else if (fechaValida(hasta)) {
+            await pool.query('UPDATE Usuarios SET CuotaHasta = $1::date WHERE Id = $2', [hasta, m.id]);
+        } else {
+            return res.status(400).json({ error: 'Fecha inválida.' });
+        }
+        estadoCache.delete(m.id);
+        res.json({ success: true });
+    } catch (err) { falla(res, err, 'No se pudo actualizar la cuota'); }
+});
+
+app.put('/api/gimnasio/miembros/:id/baja', soloRol('dueno'), async (req, res) => {
+    try {
+        const m = await miembroDeMiGimnasio(req, req.params.id);
+        if (!m || m.rol === 'dueno' || m.id === req.uid) return res.status(404).json({ error: 'Miembro no encontrado.' });
+        if (typeof req.body.baja !== 'boolean') return res.status(400).json({ error: 'Datos inválidos.' });
+        await pool.query('UPDATE Usuarios SET Baja = $1 WHERE Id = $2', [req.body.baja, m.id]);
+        estadoCache.delete(m.id);
+        res.json({ success: true });
+    } catch (err) { falla(res, err, 'No se pudo actualizar el acceso'); }
+});
+
+app.put('/api/gimnasio/miembros/:id/rol', soloRol('dueno'), async (req, res) => {
+    try {
+        const m = await miembroDeMiGimnasio(req, req.params.id);
+        if (!m || m.rol === 'dueno' || m.id === req.uid) return res.status(404).json({ error: 'Miembro no encontrado.' });
+        const rol = req.body.rol;
+        if (rol !== 'profesor' && rol !== 'alumno') return res.status(400).json({ error: 'Rol inválido.' });
+        await pool.query('UPDATE Usuarios SET Rol = $1 WHERE Id = $2', [rol, m.id]);
+        if (rol === 'alumno') await pool.query('UPDATE Usuarios SET ProfesorId = NULL WHERE ProfesorId = $1', [m.id]); // ya no es profesor
+        if (rol === 'profesor') await pool.query('UPDATE Usuarios SET ProfesorId = NULL WHERE Id = $1', [m.id]);
+        estadoCache.delete(m.id);
+        res.json({ success: true });
+    } catch (err) { falla(res, err, 'No se pudo cambiar el rol'); }
+});
+
+app.put('/api/gimnasio/miembros/:id/profesor', soloRol('dueno'), async (req, res) => {
+    try {
+        const m = await miembroDeMiGimnasio(req, req.params.id);
+        if (!m || m.rol !== 'alumno') return res.status(404).json({ error: 'Alumno no encontrado.' });
+        let profId = null;
+        if (req.body.profesorId !== null && req.body.profesorId !== undefined) {
+            const p = await miembroDeMiGimnasio(req, req.body.profesorId);
+            if (!p || (p.rol !== 'profesor' && p.rol !== 'dueno')) return res.status(400).json({ error: 'Profesor inválido.' });
+            profId = p.id;
+        }
+        await pool.query('UPDATE Usuarios SET ProfesorId = $1 WHERE Id = $2', [profId, m.id]);
+        res.json({ success: true });
+    } catch (err) { falla(res, err, 'No se pudo asignar el profesor'); }
 });
 
 // Cualquier otra ruta de la API que no exista
