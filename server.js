@@ -36,7 +36,8 @@ if (!process.env.DATABASE_URL) {
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false },
-    max: 10
+    max: 10,
+    connectionTimeoutMillis: 10000
 });
 pool.on('error', (err) => console.error('Error inesperado en la conexión a la base:', err.message));
 
@@ -45,7 +46,7 @@ const isHash = (v) => typeof v === 'string' && /^\$2[aby]\$/.test(v);
 const DUMMY_HASH = bcrypt.hashSync('contrasena-falsa-para-igualar-tiempos', 10);
 
 // Tareas de arranque (se pueden repetir sin problema)
-(async () => {
+const listo = (async () => {
     try {
         const c = await pool.connect();
         console.log('¡Conexión exitosa a la base de datos de Supabase en la nube! 🟢');
@@ -57,6 +58,19 @@ const DUMMY_HASH = bcrypt.hashSync('contrasena-falsa-para-igualar-tiempos', 10);
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Foto TEXT');
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Config TEXT');
     } catch (e) { console.error('No se pudieron revisar las columnas de Usuarios:', e.message); }
+    // Gimnasios: cada uno tiene un código; los usuarios pueden pertenecer a uno o a ninguno (independientes)
+    try {
+        await pool.query(`CREATE TABLE IF NOT EXISTS Gimnasios (
+            Id SERIAL PRIMARY KEY,
+            Nombre TEXT NOT NULL,
+            Codigo TEXT NOT NULL UNIQUE,
+            Activo BOOLEAN NOT NULL DEFAULT TRUE,
+            CreadoEn TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`);
+        await pool.query('ALTER TABLE Gimnasios ENABLE ROW LEVEL SECURITY');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS GimnasioId INT REFERENCES Gimnasios(Id) ON DELETE SET NULL');
+        await pool.query('CREATE INDEX IF NOT EXISTS idx_usuarios_gimnasio ON Usuarios (GimnasioId)');
+    } catch (e) { console.error('No se pudieron preparar las tablas de gimnasios:', e.message); }
     // Cualquier contraseña que siga guardada en texto plano pasa a hash
     try {
         const r = await pool.query("SELECT Id, Password FROM Usuarios WHERE Password IS NOT NULL AND Password NOT LIKE '$2%'");
@@ -68,6 +82,8 @@ const DUMMY_HASH = bcrypt.hashSync('contrasena-falsa-para-igualar-tiempos', 10);
         if (r.rows.length) console.log(`Contraseñas pasadas a hash: ${r.rows.length}`);
     } catch (e) { console.error('No se pudo revisar las contraseñas:', e.message); }
 })();
+// Ningún pedido de la API se atiende hasta que terminen las tareas de arranque
+app.use('/api', (req, res, next) => { listo.then(() => next(), () => next()); });
 
 // ==========================================
 // SESIÓN CON TOKEN FIRMADO (sin librerías extra)
@@ -143,6 +159,19 @@ const setsValidos = (s) => {
     if (typeof s !== 'string' || s.length > 20000) return false;
     try { return Array.isArray(JSON.parse(s)); } catch (e) { return false; }
 };
+// Código de gimnasio: se ignoran mayúsculas, espacios y guiones
+const normalizarCodigo = (v) => {
+    if (typeof v !== 'string') return null;
+    const c = v.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return c.length >= 6 && c.length <= 12 ? c : null;
+};
+const buscarGimnasio = async (codigo) => {
+    const r = await pool.query('SELECT Id, Nombre FROM Gimnasios WHERE Codigo = $1 AND Activo = TRUE', [codigo]);
+    return r.rows[0] ? { id: r.rows[0].id || r.rows[0].Id, nombre: r.rows[0].nombre || r.rows[0].Nombre } : null;
+};
+// Frena a quien pruebe códigos al azar (solo cuentan los intentos fallidos)
+const VENTANA_CODIGO = 60 * 60 * 1000, MAX_CODIGOS_MALOS = 15;
+const codigosBloqueado = (ip) => { const c = consultar('cod:' + ip); return !!(c && c.n >= MAX_CODIGOS_MALOS); };
 const escaparLike = (s) => s.replace(/[\\%_]/g, (m) => '\\' + m);
 
 const normalizarUsuario = (u) => {
@@ -163,10 +192,11 @@ const normalizarUsuario = (u) => {
         actividad, Actividad: actividad,
         objetivo, Objetivo: objetivo,
         foto, Foto: foto,
+        gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre } : null,
         acceso: true
     };
 };
-const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto';
+const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, (SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre';
 
 const falla = (res, err, mensaje, codigo = 500) => {
     console.error(mensaje + ':', err && err.message ? err.message : err);
@@ -205,13 +235,26 @@ app.post('/api/register', async (req, res) => {
         }
         tocar(claveReg, 60 * 60 * 1000);
 
+        // Código de gimnasio (opcional): sin código, la cuenta es independiente
+        let gimnasio = null;
+        const codigoTexto = typeof req.body.codigo === 'string' ? req.body.codigo.trim() : '';
+        if (codigoTexto) {
+            if (codigosBloqueado(ip)) return res.status(429).json({ error: 'Demasiados códigos incorrectos. Probá más tarde.' });
+            const cod = normalizarCodigo(codigoTexto);
+            gimnasio = cod ? await buscarGimnasio(cod) : null;
+            if (!gimnasio) {
+                tocar('cod:' + ip, VENTANA_CODIGO);
+                return res.status(400).json({ error: 'Código de gimnasio inválido.' });
+            }
+        }
+
         const existe = await pool.query('SELECT Id FROM Usuarios WHERE Nombre = $1', [nombre]);
         if (existe.rows.length > 0) return res.status(400).json({ error: 'Ese nombre ya está en uso.' });
 
         const hash = await bcrypt.hash(password, 10);
         await pool.query(
-            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo) VALUES ($1, $2, 75, 175, 20, 1.55, $3)',
-            [nombre, hash, 'mantenimiento']
+            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo, GimnasioId) VALUES ($1, $2, 75, 175, 20, 1.55, $3, $4)',
+            [nombre, hash, 'mantenimiento', gimnasio ? gimnasio.id : null]
         );
         res.json({ success: true, message: 'Usuario registrado correctamente' });
     } catch (err) {
@@ -515,6 +558,33 @@ app.put('/api/usuario/:id', async (req, res) => {
         res.json({ success: true });
     } catch (error) {
         falla(res, error, 'Error al actualizar el perfil del usuario');
+    }
+});
+
+app.put('/api/usuario/:id/gimnasio', async (req, res) => {
+    try {
+        if (codigosBloqueado(req.ip)) return res.status(429).json({ error: 'Demasiados códigos incorrectos. Probá más tarde.' });
+        const cod = normalizarCodigo(req.body.codigo);
+        const gimnasio = cod ? await buscarGimnasio(cod) : null;
+        if (!gimnasio) {
+            tocar('cod:' + req.ip, VENTANA_CODIGO);
+            return res.status(400).json({ error: 'Código de gimnasio inválido.' });
+        }
+        await pool.query('UPDATE Usuarios SET GimnasioId = $1 WHERE Id = $2', [gimnasio.id, req.uid]);
+        const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]);
+        res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
+    } catch (error) {
+        falla(res, error, 'No se pudo unir al gimnasio');
+    }
+});
+
+app.delete('/api/usuario/:id/gimnasio', async (req, res) => {
+    try {
+        await pool.query('UPDATE Usuarios SET GimnasioId = NULL WHERE Id = $1', [req.uid]);
+        const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]);
+        res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
+    } catch (error) {
+        falla(res, error, 'No se pudo salir del gimnasio');
     }
 });
 
