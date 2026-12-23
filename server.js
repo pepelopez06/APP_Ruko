@@ -192,11 +192,11 @@ const normalizarUsuario = (u) => {
         actividad, Actividad: actividad,
         objetivo, Objetivo: objetivo,
         foto, Foto: foto,
-        gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre } : null,
+        gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre, activo: (u.gimnasioactivo !== undefined ? u.gimnasioactivo : u.GimnasioActivo) !== false } : null,
         acceso: true
     };
 };
-const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, (SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre';
+const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, (SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre, (SELECT g.Activo FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioActivo';
 
 const falla = (res, err, mensaje, codigo = 500) => {
     console.error(mensaje + ':', err && err.message ? err.message : err);
@@ -233,19 +233,17 @@ app.post('/api/register', async (req, res) => {
         if (password.length < 6 || password.length > 64) {
             return res.status(400).json({ error: 'La contraseña debe tener entre 6 y 64 caracteres.' });
         }
+        const codigoTexto = typeof req.body.codigo === 'string' ? req.body.codigo.trim() : '';
+        if (!codigoTexto) return res.status(400).json({ error: 'Ingresá el código de tu gimnasio.' });
         tocar(claveReg, 60 * 60 * 1000);
 
-        // Código de gimnasio (opcional): sin código, la cuenta es independiente
-        let gimnasio = null;
-        const codigoTexto = typeof req.body.codigo === 'string' ? req.body.codigo.trim() : '';
-        if (codigoTexto) {
-            if (codigosBloqueado(ip)) return res.status(429).json({ error: 'Demasiados códigos incorrectos. Probá más tarde.' });
-            const cod = normalizarCodigo(codigoTexto);
-            gimnasio = cod ? await buscarGimnasio(cod) : null;
-            if (!gimnasio) {
-                tocar('cod:' + ip, VENTANA_CODIGO);
-                return res.status(400).json({ error: 'Código de gimnasio inválido.' });
-            }
+        // El código de gimnasio es obligatorio: RUKO es solo para los gimnasios (y el grupo que vos armes)
+        if (codigosBloqueado(ip)) return res.status(429).json({ error: 'Demasiados códigos incorrectos. Probá más tarde.' });
+        const cod = normalizarCodigo(codigoTexto);
+        const gimnasio = cod ? await buscarGimnasio(cod) : null;
+        if (!gimnasio) {
+            tocar('cod:' + ip, VENTANA_CODIGO);
+            return res.status(400).json({ error: 'Código de gimnasio inválido.' });
         }
 
         const existe = await pool.query('SELECT Id FROM Usuarios WHERE Nombre = $1', [nombre]);
@@ -254,7 +252,7 @@ app.post('/api/register', async (req, res) => {
         const hash = await bcrypt.hash(password, 10);
         await pool.query(
             'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo, GimnasioId) VALUES ($1, $2, 75, 175, 20, 1.55, $3, $4)',
-            [nombre, hash, 'mantenimiento', gimnasio ? gimnasio.id : null]
+            [nombre, hash, 'mantenimiento', gimnasio.id]
         );
         res.json({ success: true, message: 'Usuario registrado correctamente' });
     } catch (err) {
@@ -313,24 +311,56 @@ app.post('/api/login', async (req, res) => {
 });
 
 // ==========================================
-// PORTERO: todo lo demás de /api exige sesión y los datos son siempre los de quien inició sesión
+// PORTERO: todo lo demás de /api exige sesión, y los datos son siempre los de quien inició sesión.
+// Además, hay que pertenecer a un gimnasio activo (si no, solo se puede ver el perfil o ingresar un código).
 // ==========================================
-app.use('/api', (req, res, next) => {
-    if (req.path === '/health') return next();
-    const auth = req.headers.authorization || '';
-    const uid = verificarToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
-    if (!uid) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+const estadoCache = new Map(); // uid -> { e, t }
+const estadoDe = async (uid) => {
+    const c = estadoCache.get(uid);
+    if (c && Date.now() - c.t < 15000) return c.e;
+    const r = await pool.query('SELECT u.GimnasioId AS gid, g.Activo AS activo FROM Usuarios u LEFT JOIN Gimnasios g ON g.Id = u.GimnasioId WHERE u.Id = $1', [uid]);
+    if (r.rows.length === 0) return null; // usuario inexistente
+    const x = r.rows[0];
+    const e = !x.gid ? 'GYM_NONE' : (x.activo === false ? 'GYM_INACTIVE' : 'OK');
+    if (estadoCache.size > 5000) estadoCache.clear();
+    estadoCache.set(uid, { e, t: Date.now() });
+    return e;
+};
+const MENSAJES_GYM = {
+    GYM_NONE: 'Ingresá el código de tu gimnasio para usar RUKO.',
+    GYM_INACTIVE: 'Tu gimnasio no está activo. Consultá con tu gimnasio.'
+};
 
-    // Las rutas /usuario/:id solo pueden ser del propio usuario
-    const mu = req.path.match(/^\/usuario\/(\d+)(\/|$)/);
-    if (mu && Number(mu[1]) !== uid) return res.status(403).json({ error: 'No permitido.' });
+app.use('/api', async (req, res, next) => {
+    try {
+        if (req.path === '/health') return next();
+        const auth = req.headers.authorization || '';
+        const uid = verificarToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+        if (!uid) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
 
-    // Tope de pedidos por usuario (frena abusos sin molestar el uso normal)
-    const c = tocar('u:' + uid, 60 * 1000);
-    if (c.n > 400) return res.status(429).json({ error: 'Demasiados pedidos. Esperá un momento.' });
+        // Las rutas /usuario/:id solo pueden ser del propio usuario
+        const mu = req.path.match(/^\/usuario\/(\d+)(\/|$)/);
+        if (mu && Number(mu[1]) !== uid) return res.status(403).json({ error: 'No permitido.' });
 
-    req.uid = uid; // a partir de acá, el único usuario válido es este
-    next();
+        // Tope de pedidos por usuario (frena abusos sin molestar el uso normal)
+        const c = tocar('u:' + uid, 60 * 1000);
+        if (c.n > 400) return res.status(429).json({ error: 'Demasiados pedidos. Esperá un momento.' });
+
+        req.uid = uid; // a partir de acá, el único usuario válido es este
+
+        // Sin gimnasio (o con el gimnasio desactivado) solo se puede ver el perfil e ingresar un código
+        const esPerfil = req.method === 'GET' && req.path === `/usuario/${uid}`;
+        const esUnirse = req.method === 'PUT' && req.path === `/usuario/${uid}/gimnasio`;
+        if (esPerfil) estadoCache.delete(uid);
+        if (!esPerfil && !esUnirse) {
+            const e = await estadoDe(uid);
+            if (e === null) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+            if (e !== 'OK') return res.status(403).json({ error: MENSAJES_GYM[e], codigo: e });
+        }
+        next();
+    } catch (err) {
+        falla(res, err, 'Error de servidor');
+    }
 });
 
 // ==========================================
@@ -570,21 +600,14 @@ app.put('/api/usuario/:id/gimnasio', async (req, res) => {
             tocar('cod:' + req.ip, VENTANA_CODIGO);
             return res.status(400).json({ error: 'Código de gimnasio inválido.' });
         }
-        await pool.query('UPDATE Usuarios SET GimnasioId = $1 WHERE Id = $2', [gimnasio.id, req.uid]);
+        // Solo se puede ingresar un código si todavía no se pertenece a ningún gimnasio
+        const u = await pool.query('UPDATE Usuarios SET GimnasioId = $1 WHERE Id = $2 AND GimnasioId IS NULL', [gimnasio.id, req.uid]);
+        estadoCache.delete(req.uid);
+        if (u.rowCount === 0) return res.status(400).json({ error: 'Ya pertenecés a un gimnasio.' });
         const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]);
         res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
     } catch (error) {
         falla(res, error, 'No se pudo unir al gimnasio');
-    }
-});
-
-app.delete('/api/usuario/:id/gimnasio', async (req, res) => {
-    try {
-        await pool.query('UPDATE Usuarios SET GimnasioId = NULL WHERE Id = $1', [req.uid]);
-        const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]);
-        res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
-    } catch (error) {
-        falla(res, error, 'No se pudo salir del gimnasio');
     }
 });
 

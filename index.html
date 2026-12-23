@@ -121,9 +121,10 @@
                     if (tok) o = { ...o, headers: { ...(o.headers || {}), Authorization: 'Bearer ' + tok } };
                 }
                 return orig(url, o).then(r => {
-                    if (isApi && !publica && (r.status === 401 || r.status === 402)) {
+                    if (isApi && !publica && (r.status === 401 || r.status === 403)) {
                         r.clone().json().then(d => {
                             if (d && d.codigo === 'TOKEN') window.dispatchEvent(new CustomEvent('ruko-logout'));
+                            if (d && (d.codigo === 'GYM_NONE' || d.codigo === 'GYM_INACTIVE')) window.dispatchEvent(new CustomEvent('ruko-gym', { detail: d.codigo }));
                         }).catch(() => {});
                     }
                     return r;
@@ -1849,7 +1850,7 @@
                 selEx: 'Elegí el ejercicio', noExDay: 'Este día no tiene ejercicios', progEmpty: 'Anotá los kilos que usás en cada ejercicio y acá vas a ver cómo mejorás.', chartLabel: 'Tu mejor peso del día (kg)',
                 saveErr: 'No se pudo guardar. Revisá la conexión con el servidor.', dayDone: '¡Día completado!', attendanceMarked: 'Tu asistencia de hoy quedó marcada.', planFree: 'Gratis', planPro: 'Pro', welcome: '¡Bienvenido a RUKO!', aboutYou: 'Contanos sobre vos', aboutYouSub: 'Los usamos para calcular tus calorías y macros. Después los podés cambiar en Ajustes.', letsGo: '¡Empezar!', skip: 'Saltar introducción', fillData: 'Completá peso, altura y edad con valores válidos.', newDay: 'Nuevo día', trialLeft: 'Prueba gratis: te quedan {n} días', trialLeft1: 'Prueba gratis: te queda 1 día', planTrial: 'Prueba', trialEnded: 'Tu prueba gratis terminó', trialEndedSub: 'Para seguir usando RUKO activá el plan Pro. Tus rutinas, tu progreso y tus datos siguen guardados.', perMonth: 'por mes', payInc1: 'Rutinas y días ilimitados', payInc2: 'Nutrición con base de alimentos y marcas', payInc3: 'Progreso y gráficos de cargas', payInc4: 'Sincronizado en todos tus dispositivos', payBtn: 'Activar Pro por WhatsApp', payNoWa: 'Escribinos para activar tu plan Pro.', payAlias: 'Alias para transferir', payCopy: 'Copiar', copied: '¡Copiado!', payDone: 'Ya pagué, actualizar', payChecking: 'Revisando...', payStill: 'Todavía no vemos tu pago. Puede demorar unos minutos.', payWaMsg: 'Hola! Quiero activar RUKO Pro. Mi usuario es {u}.', delDay: 'Eliminar día', delDayConfirm: '¿Eliminar este día y todos sus ejercicios? No se puede deshacer.', dayDeleted: 'Día eliminado', dupDay: 'Duplicar día', dayCopied: 'Día duplicado', copyWord: 'copia', noRoom: 'No hay lugar: el máximo es 7 días. Eliminá algún día primero.', presets: 'Rutinas listas', presetsSub: 'Elegí una y se agrega a tus días. Después podés cambiar ejercicios y series.', usePreset: 'Usar esta rutina', presetAdded: 'Rutina agregada a tus días', daysWord: 'días', addEx: 'Agregar ejercicio', added: 'Agregado', today: 'Hoy', completed: 'Completado', thisWeek: 'esta semana', statMax: 'Mejor marca', statSessions: 'Entrenos', statGain: 'Mejora', hello: 'Hola', navTraining: 'Rutina', navNutrition: 'Nutrición', navProgress: 'Progreso', navTimer: 'Cronómetro', settings: 'Ajustes', logout: 'Salir',
                 yourName: 'Tu Nombre', password: 'Contraseña', login: 'Iniciar Sesión', register: 'Registrarse', noAcc: '¿No tenés cuenta? Registrate acá', haveAcc: '¿Ya tenés cuenta? Iniciá sesión',
-                gymCode: 'Código de gimnasio (opcional)', gymCodeIn: 'Código de gimnasio', gymTitle: 'Mi gimnasio', gymMember: 'Sos parte de', gymNone: 'Usás RUKO por tu cuenta. Si tu gimnasio te dio un código, ingresalo acá.', gymJoin: 'Unirme', gymLeave: 'Salir del gimnasio', gymLeaveAsk: '¿Salir del gimnasio? Seguís usando RUKO con tus mismos datos.', gymBad: 'Código inválido.', gymErr: 'No se pudo completar. Probá de nuevo.',
+                gymCode: 'Código de tu gimnasio', gymCodeIn: 'Código de gimnasio', gateTitle: 'Ingresá el código de tu gimnasio', gateSub: 'RUKO es solo para alumnos de gimnasios. Pedile el código a tu gimnasio.', gateBtn: 'Continuar', inactiveTitle: 'Tu gimnasio no está activo', inactiveSub: 'Consultá con tu gimnasio. Tus datos están guardados y no se pierden.', retry: 'Reintentar', gymTitle: 'Mi gimnasio', gymMember: 'Sos parte de', gymNone: 'Usás RUKO por tu cuenta. Si tu gimnasio te dio un código, ingresalo acá.', gymJoin: 'Unirme', gymLeave: 'Salir del gimnasio', gymLeaveAsk: '¿Salir del gimnasio? Seguís usando RUKO con tus mismos datos.', gymBad: 'Código inválido.', gymErr: 'No se pudo completar. Probá de nuevo.',
                 errCreds: 'Credenciales inválidas.', errConn: 'No se pudo conectar con el servidor.', regOk: '¡Registrado con éxito! Ahora inicia sesión.', regErr: 'Error al registrarse.',
                 tmSub: 'Sigue corriendo aunque uses el resto de la app', start: 'Iniciar', pause: 'Pausar', resume: 'Continuar', reset: 'Reiniciar', lap: 'Vuelta', laps: 'Vueltas',
                 running: 'Cronómetro en marcha', paused: 'Cronómetro en pausa', noLaps: 'Todavía no hay vueltas.',
@@ -1880,7 +1881,7 @@
                 selEx: 'Escolha o exercício', noExDay: 'Este dia não tem exercícios', progEmpty: 'Anote os quilos que usa em cada exercício e aqui você vê sua evolução.', chartLabel: 'Seu melhor peso do dia (kg)',
                 saveErr: 'Não foi possível salvar. Verifique a conexão com o servidor.', dayDone: 'Dia concluído!', attendanceMarked: 'Sua presença de hoje foi marcada.', planFree: 'Grátis', planPro: 'Pro', welcome: 'Bem-vindo ao RUKO!', aboutYou: 'Conte sobre você', aboutYouSub: 'Usamos para calcular suas calorias e macros. Depois você pode alterá-los em Configurações.', letsGo: 'Começar!', skip: 'Pular introdução', fillData: 'Preencha peso, altura e idade com valores válidos.', newDay: 'Novo dia', trialLeft: 'Teste grátis: faltam {n} dias', trialLeft1: 'Teste grátis: falta 1 dia', planTrial: 'Teste', trialEnded: 'Seu teste grátis acabou', trialEndedSub: 'Para continuar usando o RUKO ative o plano Pro. Seus treinos, progresso e dados continuam salvos.', perMonth: 'por mês', payInc1: 'Treinos e dias ilimitados', payInc2: 'Nutrição com base de alimentos e marcas', payInc3: 'Progresso e gráficos de cargas', payInc4: 'Sincronizado em todos os seus dispositivos', payBtn: 'Ativar Pro pelo WhatsApp', payNoWa: 'Fale com a gente para ativar seu plano Pro.', payAlias: 'Alias para transferir', payCopy: 'Copiar', copied: 'Copiado!', payDone: 'Já paguei, atualizar', payChecking: 'Verificando...', payStill: 'Ainda não vimos seu pagamento. Pode levar alguns minutos.', payWaMsg: 'Olá! Quero ativar o RUKO Pro. Meu usuário é {u}.', delDay: 'Excluir dia', delDayConfirm: 'Excluir este dia e todos os seus exercícios? Não dá para desfazer.', dayDeleted: 'Dia excluído', dupDay: 'Duplicar dia', dayCopied: 'Dia duplicado', copyWord: 'cópia', noRoom: 'Sem espaço: o máximo é 7 dias. Exclua um dia primeiro.', presets: 'Treinos prontos', presetsSub: 'Escolha um e ele é adicionado aos seus dias. Depois você pode mudar exercícios e séries.', usePreset: 'Usar este treino', presetAdded: 'Treino adicionado aos seus dias', daysWord: 'dias', addEx: 'Adicionar exercício', added: 'Adicionado', today: 'Hoje', completed: 'Concluído', thisWeek: 'esta semana', statMax: 'Melhor marca', statSessions: 'Treinos', statGain: 'Evolução', hello: 'Olá', navTraining: 'Treino', navNutrition: 'Nutrição', navProgress: 'Progresso', navTimer: 'Cronômetro', settings: 'Configurações', logout: 'Sair',
                 yourName: 'Seu Nome', password: 'Senha', login: 'Entrar', register: 'Cadastrar', noAcc: 'Não tem conta? Cadastre-se aqui', haveAcc: 'Já tem conta? Entre',
-                gymCode: 'Código da academia (opcional)', gymCodeIn: 'Código da academia', gymTitle: 'Minha academia', gymMember: 'Você faz parte de', gymNone: 'Você usa o RUKO por conta própria. Se sua academia deu um código, digite aqui.', gymJoin: 'Entrar', gymLeave: 'Sair da academia', gymLeaveAsk: 'Sair da academia? Você continua usando o RUKO com os mesmos dados.', gymBad: 'Código inválido.', gymErr: 'Não foi possível concluir. Tente de novo.',
+                gymCode: 'Código da sua academia', gymCodeIn: 'Código da academia', gateTitle: 'Digite o código da sua academia', gateSub: 'O RUKO é só para alunos de academias. Peça o código à sua academia.', gateBtn: 'Continuar', inactiveTitle: 'Sua academia não está ativa', inactiveSub: 'Fale com a sua academia. Seus dados estão guardados e não se perdem.', retry: 'Tentar de novo', gymTitle: 'Minha academia', gymMember: 'Você faz parte de', gymNone: 'Você usa o RUKO por conta própria. Se sua academia deu um código, digite aqui.', gymJoin: 'Entrar', gymLeave: 'Sair da academia', gymLeaveAsk: 'Sair da academia? Você continua usando o RUKO com os mesmos dados.', gymBad: 'Código inválido.', gymErr: 'Não foi possível concluir. Tente de novo.',
                 errCreds: 'Credenciais inválidas.', errConn: 'Não foi possível conectar ao servidor.', regOk: 'Cadastro concluído! Agora faça login.', regErr: 'Erro ao cadastrar.',
                 tmSub: 'Continua contando enquanto você usa o resto do app', start: 'Iniciar', pause: 'Pausar', resume: 'Continuar', reset: 'Zerar', lap: 'Volta', laps: 'Voltas',
                 running: 'Cronômetro em andamento', paused: 'Cronômetro pausado', noLaps: 'Ainda não há voltas.',
@@ -1911,7 +1912,7 @@
                 selEx: 'Pick an exercise', noExDay: 'This day has no exercises', progEmpty: "Log the weight you use in each exercise and you'll see your improvement here.", chartLabel: 'Your best weight that day (kg)',
                 saveErr: 'Could not save. Check the server connection.', dayDone: 'Day completed!', attendanceMarked: "Today's attendance has been marked.", planFree: 'Free', planPro: 'Pro', welcome: 'Welcome to RUKO!', aboutYou: 'Tell us about you', aboutYouSub: "We use them to calculate your calories and macros. You can change them later in Settings.", letsGo: "Let's go!", skip: 'Skip intro', fillData: 'Enter a valid weight, height and age.', newDay: 'New day', trialLeft: 'Free trial: {n} days left', trialLeft1: 'Free trial: 1 day left', planTrial: 'Trial', trialEnded: 'Your free trial has ended', trialEndedSub: 'Activate the Pro plan to keep using RUKO. Your routines, progress and data are still saved.', perMonth: 'per month', payInc1: 'Unlimited routines and days', payInc2: 'Nutrition with food and brand database', payInc3: 'Progress and load charts', payInc4: 'Synced across all your devices', payBtn: 'Activate Pro via WhatsApp', payNoWa: 'Contact us to activate your Pro plan.', payAlias: 'Alias to transfer', payCopy: 'Copy', copied: 'Copied!', payDone: 'I already paid, refresh', payChecking: 'Checking...', payStill: 'We do not see your payment yet. It may take a few minutes.', payWaMsg: 'Hi! I want to activate RUKO Pro. My username is {u}.', delDay: 'Delete day', delDayConfirm: 'Delete this day and all its exercises? This cannot be undone.', dayDeleted: 'Day deleted', dupDay: 'Duplicate day', dayCopied: 'Day duplicated', copyWord: 'copy', noRoom: 'No room: the maximum is 7 days. Delete a day first.', presets: 'Ready-made routines', presetsSub: 'Pick one and it is added to your days. You can change exercises and sets afterwards.', usePreset: 'Use this routine', presetAdded: 'Routine added to your days', daysWord: 'days', addEx: 'Add exercise', added: 'Added', today: 'Today', completed: 'Completed', thisWeek: 'this week', statMax: 'Personal best', statSessions: 'Workouts', statGain: 'Gain', hello: 'Hi', navTraining: 'Workout', navNutrition: 'Nutrition', navProgress: 'Progress', navTimer: 'Stopwatch', settings: 'Settings', logout: 'Log out',
                 yourName: 'Your Name', password: 'Password', login: 'Log In', register: 'Sign Up', noAcc: "Don't have an account? Sign up here", haveAcc: 'Already have an account? Log in',
-                gymCode: 'Gym code (optional)', gymCodeIn: 'Gym code', gymTitle: 'My gym', gymMember: 'You are part of', gymNone: 'You use RUKO on your own. If your gym gave you a code, enter it here.', gymJoin: 'Join', gymLeave: 'Leave gym', gymLeaveAsk: 'Leave the gym? You keep using RUKO with the same data.', gymBad: 'Invalid code.', gymErr: 'Could not complete. Try again.',
+                gymCode: 'Your gym code', gymCodeIn: 'Gym code', gateTitle: 'Enter your gym code', gateSub: 'RUKO is only for gym members. Ask your gym for the code.', gateBtn: 'Continue', inactiveTitle: 'Your gym is not active', inactiveSub: 'Talk to your gym. Your data is saved and will not be lost.', retry: 'Try again', gymTitle: 'My gym', gymMember: 'You are part of', gymNone: 'You use RUKO on your own. If your gym gave you a code, enter it here.', gymJoin: 'Join', gymLeave: 'Leave gym', gymLeaveAsk: 'Leave the gym? You keep using RUKO with the same data.', gymBad: 'Invalid code.', gymErr: 'Could not complete. Try again.',
                 errCreds: 'Invalid credentials.', errConn: 'Could not connect to the server.', regOk: 'Signed up successfully! Now log in.', regErr: 'Sign-up error.',
                 tmSub: 'Keeps running while you use the rest of the app', start: 'Start', pause: 'Pause', resume: 'Resume', reset: 'Reset', lap: 'Lap', laps: 'Laps',
                 running: 'Stopwatch running', paused: 'Stopwatch paused', noLaps: 'No laps yet.',
@@ -2208,8 +2209,6 @@
             const [pw, setPw] = useState({ a: '', n: '', r: '' });
             const [pwMsg, setPwMsg] = useState(null);
             const [howOpen, setHowOpen] = useState(false);
-            const [codigo, setCodigo] = useState('');
-            const [gymMsg, setGymMsg] = useState(null);
             const fileRef = useRef(null);
             const headers = { 'Content-Type': 'application/json' };
 
@@ -2252,25 +2251,6 @@
                 ev.target.value = '';
             };
 
-            const unirseGym = () => {
-                if (!codigo.trim()) return;
-                setGymMsg(null);
-                fetch(`/api/usuario/${usuario.Id}/gimnasio`, { method: 'PUT', headers, body: JSON.stringify({ codigo }) })
-                    .then(async (r) => {
-                        const d = await r.json().catch(() => ({}));
-                        if (r.ok && d.usuario) { persistUser({ ...usuario, ...d.usuario }); setCodigo(''); }
-                        else setGymMsg({ ok: false, text: r.status === 400 ? t('gymBad') : (d.error || t('gymErr')) });
-                    })
-                    .catch(() => setGymMsg({ ok: false, text: t('gymErr') }));
-            };
-            const salirGym = () => {
-                if (!window.confirm(t('gymLeaveAsk'))) return;
-                fetch(`/api/usuario/${usuario.Id}/gimnasio`, { method: 'DELETE' })
-                    .then(r => r.json())
-                    .then((d) => { if (d && d.usuario) persistUser({ ...usuario, ...d.usuario }); })
-                    .catch(() => setGymMsg({ ok: false, text: t('gymErr') }));
-            };
-
             const changePassword = () => {
                 if (pw.n.length < 6) return setPwMsg({ ok: false, text: t('pwShort') });
                 if (pw.n !== pw.r) return setPwMsg({ ok: false, text: t('pwMismatch') });
@@ -2311,23 +2291,12 @@
                     </div>
 
                     {/* Mi gimnasio */}
-                    <div className={`${CARD} p-5 space-y-3`}>
-                        <h2 className="text-lg font-bold text-white">{t('gymTitle')}</h2>
-                        {usuario.gimnasio ? (
-                            <>
-                                <p className="text-sm text-graphite-300">{t('gymMember')} <span className="text-neon-500 font-black">{usuario.gimnasio.nombre}</span></p>
-                                <button onClick={salirGym} className="w-full py-3 rounded-xl text-sm font-bold bg-graphite-900 border border-graphite-700 text-graphite-300 cursor-pointer">{t('gymLeave')}</button>
-                            </>
-                        ) : (
-                            <>
-                                <p className="text-xs text-graphite-400">{t('gymNone')}</p>
-                                <input type="text" value={codigo} onChange={(e) => setCodigo(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off" placeholder={t('gymCodeIn')}
-                                    className={`w-full ${INPUT} px-4 py-3 text-sm`} />
-                                {gymMsg && <p className={`text-xs font-semibold ${gymMsg.ok ? 'text-neon-500' : 'text-red-400'}`}>{gymMsg.text}</p>}
-                                <button onClick={unirseGym} className={`w-full ${BTN_NEON} py-3 rounded-xl text-sm`}>{t('gymJoin')}</button>
-                            </>
-                        )}
-                    </div>
+                    {usuario.gimnasio && (
+                        <div className={`${CARD} p-5 space-y-2`}>
+                            <h2 className="text-lg font-bold text-white">{t('gymTitle')}</h2>
+                            <p className="text-sm text-graphite-300">{t('gymMember')} <span className="text-neon-500 font-black">{usuario.gimnasio.nombre}</span></p>
+                        </div>
+                    )}
 
                     {/* Contraseña */}
                     <div className={`${CARD} p-5 space-y-3`}>
@@ -2379,6 +2348,63 @@
         // APP
         // ====================================================
 
+        // ====================================================
+        // ACCESO: hay que pertenecer a un gimnasio activo
+        // ====================================================
+        const GymGate = ({ usuario, onJoined, onLogout }) => {
+            const { t } = useT();
+            const [codigo, setCodigo] = useState('');
+            const [msg, setMsg] = useState(null);
+            const [busy, setBusy] = useState(false);
+            const unirse = (e) => {
+                e.preventDefault();
+                if (!codigo.trim() || busy) return;
+                setBusy(true); setMsg(null);
+                fetch(`/api/usuario/${usuario.Id}/gimnasio`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codigo }) })
+                    .then(async (r) => {
+                        const d = await r.json().catch(() => ({}));
+                        if (r.ok && d.usuario) onJoined(d.usuario);
+                        else setMsg(r.status === 400 && /inválido/.test(d.error || '') ? t('gymBad') : (d.error || t('gymErr')));
+                    })
+                    .catch(() => setMsg(t('gymErr')))
+                    .finally(() => setBusy(false));
+            };
+            return (
+                <div className="min-h-[100dvh] bg-graphite-950 font-sans flex items-center justify-center p-5">
+                    <form onSubmit={unirse} className="w-full max-w-sm space-y-4 fade-up">
+                        <p className="text-3xl font-black tracking-tight text-neon-500 text-center">RUKO</p>
+                        <div className={`${CARD} p-5 space-y-3`}>
+                            <h1 className="text-xl font-black text-white leading-tight">{t('gateTitle')}</h1>
+                            <p className="text-sm text-graphite-400">{t('gateSub')}</p>
+                            <input type="text" value={codigo} onChange={(e) => setCodigo(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off" placeholder={t('gymCodeIn')}
+                                className={`w-full ${INPUT} px-4 py-3 text-sm`} />
+                            {msg && <p className="text-xs font-semibold text-red-400">{msg}</p>}
+                            <button type="submit" disabled={busy} className={`w-full ${BTN_NEON} py-3 rounded-xl text-sm`}>{t('gateBtn')}</button>
+                        </div>
+                        <button type="button" onClick={onLogout} className="w-full text-xs text-graphite-500 underline cursor-pointer">{t('logout')}</button>
+                    </form>
+                </div>
+            );
+        };
+
+        const GymInactive = ({ usuario, onRetry, onLogout, checking }) => {
+            const { t } = useT();
+            return (
+                <div className="min-h-[100dvh] bg-graphite-950 font-sans flex items-center justify-center p-5">
+                    <div className="w-full max-w-sm space-y-4 fade-up">
+                        <p className="text-3xl font-black tracking-tight text-neon-500 text-center">RUKO</p>
+                        <div className={`${CARD} p-5 space-y-3`}>
+                            <h1 className="text-xl font-black text-white leading-tight">{t('inactiveTitle')}</h1>
+                            {usuario.gimnasio && <p className="text-sm font-bold text-neon-500">{usuario.gimnasio.nombre}</p>}
+                            <p className="text-sm text-graphite-400">{t('inactiveSub')}</p>
+                            <button onClick={onRetry} disabled={checking} className={`w-full ${BTN_NEON} py-3 rounded-xl text-sm`}>{t('retry')}</button>
+                        </div>
+                        <button onClick={onLogout} className="w-full text-xs text-graphite-500 underline cursor-pointer">{t('logout')}</button>
+                    </div>
+                </div>
+            );
+        };
+
         const App = () => {
             const [usuario, setUsuario] = useState(() => {
                 const saved = localStorage.getItem('fitpro_usuario');
@@ -2395,6 +2421,8 @@
             const [theme, setThemeState] = useState(() => localStorage.getItem('ruko_theme') || 'dark');
             const [notif, setNotif] = useState(() => localStorage.getItem('ruko_notif') === 'on');
             const [onboard, setOnboard] = useState(false);
+            const [gymBlock, setGymBlock] = useState(null);
+            const [checkingGym, setCheckingGym] = useState(false);
             const crono = useCrono();
             const t = makeT(lang);
 
@@ -2502,17 +2530,42 @@
 
             const handleLogout = () => {
                 setUsuario(null);
+                setGymBlock(null);
                 setActiveTab('training');
                 localStorage.removeItem('fitpro_usuario');
                 localStorage.removeItem('ruko_token');
             };
             useEffect(() => {
                 const onLogout = () => handleLogout();
+                const onGym = (e) => setGymBlock(e.detail || null);
                 window.addEventListener('ruko-logout', onLogout);
-                return () => window.removeEventListener('ruko-logout', onLogout);
+                window.addEventListener('ruko-gym', onGym);
+                return () => { window.removeEventListener('ruko-logout', onLogout); window.removeEventListener('ruko-gym', onGym); };
             }, []);
 
             const ctx = { t, lang };
+            const reintentarGym = () => {
+                if (!usuario) return;
+                setCheckingGym(true);
+                fetch(`/api/usuario/${usuario.Id}`)
+                    .then(r => (r.ok ? r.json() : null))
+                    .then(d => {
+                        if (d && d.usuario) {
+                            const u = { ...usuario, ...d.usuario };
+                            setUsuario(u);
+                            localStorage.setItem('fitpro_usuario', JSON.stringify(u));
+                            setGymBlock(null);
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => setCheckingGym(false));
+            };
+            const alUnirse = (u) => {
+                const nuevo = { ...usuario, ...u };
+                setUsuario(nuevo);
+                localStorage.setItem('fitpro_usuario', JSON.stringify(nuevo));
+                setGymBlock(null);
+            };
 
             if (!usuario) {
                 const esLogin = pantallaAuth === 'login';
@@ -2527,7 +2580,7 @@
                                     <input type="password" placeholder={t('password')} value={passwordInput} onChange={e => setPasswordInput(e.target.value)}
                                         className="w-full bg-graphite-800 p-3 rounded-lg border border-graphite-700 text-sm outline-none focus:border-neon-500" required />
                                     {!esLogin && (
-                                        <input type="text" placeholder={t('gymCode')} value={codigoInput} onChange={e => setCodigoInput(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off"
+                                        <input type="text" placeholder={t('gymCode')} value={codigoInput} onChange={e => setCodigoInput(e.target.value)} maxLength={20} autoCapitalize="characters" autoComplete="off" required
                                             className="w-full bg-graphite-800 p-3 rounded-lg border border-graphite-700 text-sm outline-none focus:border-neon-500" />
                                     )}
                                     <button type="submit" className={`w-full ${BTN_NEON} p-3 rounded-lg text-sm`}>{esLogin ? t('login') : t('register')}</button>
@@ -2543,6 +2596,20 @@
                 );
             }
 
+            if (!usuario.gimnasio || gymBlock === 'GYM_NONE') {
+                return (
+                    <LangCtx.Provider value={ctx}>
+                        <GymGate usuario={usuario} onJoined={alUnirse} onLogout={handleLogout} />
+                    </LangCtx.Provider>
+                );
+            }
+            if (usuario.gimnasio.activo === false || gymBlock === 'GYM_INACTIVE') {
+                return (
+                    <LangCtx.Provider value={ctx}>
+                        <GymInactive usuario={usuario} onRetry={reintentarGym} onLogout={handleLogout} checking={checkingGym} />
+                    </LangCtx.Provider>
+                );
+            }
             const nombreUsuario = usuario.nombre || usuario.Nombre;
             const navItems = [
                 { id: 'training', label: t('navTraining'), Icon: Icons.Dumbbell },
