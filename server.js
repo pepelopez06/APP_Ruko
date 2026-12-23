@@ -77,6 +77,7 @@ const listo = (async () => {
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS ProfesorId INT REFERENCES Usuarios(Id) ON DELETE SET NULL');
         await pool.query('ALTER TABLE Gimnasios ADD COLUMN IF NOT EXISTS DiasGracia INT NOT NULL DEFAULT 5');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_usuarios_profesor ON Usuarios (ProfesorId)');
+        await pool.query('ALTER TABLE RutinasEntrenamiento ADD COLUMN IF NOT EXISTS CreadaPor INT');
     } catch (e) { console.error('No se pudieron preparar las tablas de gimnasios:', e.message); }
     // Cualquier contraseña que siga guardada en texto plano pasa a hash
     try {
@@ -812,6 +813,80 @@ const miembroDeMiGimnasio = async (req, idTexto) => {
     const r = await pool.query('SELECT Id, Rol FROM Usuarios WHERE Id = $1 AND GimnasioId = $2', [id, req.gid]);
     return r.rows[0] ? { id: r.rows[0].id || r.rows[0].Id, rol: r.rows[0].rol || r.rows[0].Rol } : null;
 };
+
+// El profesor edita solo a sus alumnos asignados; el dueño, a cualquier alumno de su gimnasio
+const alumnoEditable = async (req, idTexto) => {
+    const id = entero(idTexto, 1, 2147483647);
+    if (id === null) return null;
+    const r = await pool.query('SELECT Id, Rol, ProfesorId FROM Usuarios WHERE Id = $1 AND GimnasioId = $2', [id, req.gid]);
+    const u = r.rows[0];
+    if (!u || (u.rol || u.Rol) !== 'alumno') return null;
+    if (req.rol === 'profesor' && Number(u.profesorid || u.ProfesorId) !== Number(req.uid)) return null;
+    return id;
+};
+const sinPermiso = (res) => res.status(404).json({ error: 'Alumno no encontrado.' });
+
+app.get('/api/gimnasio/alumnos/:id/rutinas', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        const r = await pool.query('SELECT Id, DiaSemana, NombreEjercicio, SetsJson, CreadaPor FROM RutinasEntrenamiento WHERE UsuarioId = $1 ORDER BY DiaSemana, Id', [id]);
+        res.json(r.rows);
+    } catch (error) { falla(res, error, 'Error al leer las rutinas'); }
+});
+
+app.post('/api/gimnasio/alumnos/:id/rutinas', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        const { diaSemana, ejercicio, setsJson } = req.body;
+        const dia = entero(diaSemana, 1, 14);
+        if (dia === null || !esTexto(ejercicio, 1, 150) || !setsValidos(setsJson)) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('INSERT INTO RutinasEntrenamiento (UsuarioId, DiaSemana, NombreEjercicio, SetsJson, CreadaPor) VALUES ($1, $2, $3, $4, $5)', [id, dia, ejercicio.trim(), setsJson, req.uid]);
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'Error al guardar el ejercicio'); }
+});
+
+app.delete('/api/gimnasio/alumnos/:id/rutinas/dia', soloRol('dueno', 'profesor'), async (req, res) => {
+    const dia = entero(req.query.dia, 1, 14);
+    if (dia === null) return res.status(400).json({ error: 'Faltan datos' });
+    let client;
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        client = await pool.connect();
+        await client.query('BEGIN');
+        await client.query('DELETE FROM RutinasEntrenamiento WHERE UsuarioId = $1 AND DiaSemana = $2', [id, dia]);
+        await client.query('UPDATE RutinasEntrenamiento SET DiaSemana = DiaSemana - 1 WHERE UsuarioId = $1 AND DiaSemana > $2', [id, dia]);
+        await client.query('COMMIT');
+        res.json({ success: true });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        falla(res, error, 'Error al eliminar el día');
+    } finally { if (client) client.release(); }
+});
+
+app.put('/api/gimnasio/alumnos/:id/rutinas/:rid', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        const rid = entero(req.params.rid, 1, 2147483647);
+        if (rid === null || !setsValidos(req.body.setsJson)) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('UPDATE RutinasEntrenamiento SET SetsJson = $1 WHERE Id = $2 AND UsuarioId = $3', [req.body.setsJson, rid, id]);
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'Error al actualizar el ejercicio'); }
+});
+
+app.delete('/api/gimnasio/alumnos/:id/rutinas/:rid', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        const rid = entero(req.params.rid, 1, 2147483647);
+        if (rid === null) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('DELETE FROM RutinasEntrenamiento WHERE Id = $1 AND UsuarioId = $2', [rid, id]);
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'Error al eliminar el ejercicio'); }
+});
 
 app.get('/api/gimnasio/panel', soloRol('dueno', 'profesor'), async (req, res) => {
     try {
