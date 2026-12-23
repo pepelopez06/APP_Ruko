@@ -1,40 +1,151 @@
 const express = require('express');
-const cors = require('cors');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const path = require('path');
 
 const app = express();
-app.use(cors());
+app.set('trust proxy', 1); // Render está detrás de un proxy: así se ve la IP real
+app.disable('x-powered-by');
+
+// ==========================================
+// CABECERAS DE SEGURIDAD
+// ==========================================
+app.use((req, res, next) => {
+    res.set({
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Strict-Transport-Security': 'max-age=15552000; includeSubDomains',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+        'Cross-Origin-Opener-Policy': 'same-origin'
+    });
+    if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
+    next();
+});
+
+// Sin CORS: la app y la API viven en el mismo dominio, así que ninguna otra web puede usar tu API desde un navegador.
 app.use(express.json({ limit: '1mb' }));
 
-app.use(express.static(__dirname));
-
-// Conexión a Supabase (Pooler). La cadena va en la variable de entorno DATABASE_URL.
+// ==========================================
+// BASE DE DATOS (Supabase, Pooler)
+// ==========================================
 if (!process.env.DATABASE_URL) {
-    console.error("Falta la variable de entorno DATABASE_URL");
+    console.error('Falta la variable de entorno DATABASE_URL');
 }
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: { rejectUnauthorized: false },
+    max: 10
 });
-
-pool.connect((err, client, release) => {
-    if (err) {
-        return console.error("Error al conectar a Supabase:", err.stack);
-    }
-    console.log("¡Conexión exitosa a la base de datos de Supabase en la nube! 🟢");
-    release();
-});
+pool.on('error', (err) => console.error('Error inesperado en la conexión a la base:', err.message));
 
 // Un hash de bcrypt siempre empieza con $2a$, $2b$ o $2y$
 const isHash = (v) => typeof v === 'string' && /^\$2[aby]\$/.test(v);
+const DUMMY_HASH = bcrypt.hashSync('contrasena-falsa-para-igualar-tiempos', 10);
 
-// Plan efectivo: 'pro' solo si plan = pro y (sin vencimiento o vencimiento no pasado)
-const PLAN_SQL = "CASE WHEN plan = 'pro' AND (plan_vence IS NULL OR plan_vence >= CURRENT_DATE) THEN 'pro' ELSE 'free' END AS plan_efectivo, TO_CHAR(plan_vence, 'YYYY-MM-DD') AS plan_vence_txt";
+// Tareas de arranque (se pueden repetir sin problema)
+(async () => {
+    try {
+        const c = await pool.connect();
+        console.log('¡Conexión exitosa a la base de datos de Supabase en la nube! 🟢');
+        c.release();
+    } catch (err) {
+        return console.error('Error al conectar a Supabase:', err.message);
+    }
+    try {
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Foto TEXT');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Config TEXT');
+    } catch (e) { console.error('No se pudieron revisar las columnas de Usuarios:', e.message); }
+    // Cualquier contraseña que siga guardada en texto plano pasa a hash
+    try {
+        const r = await pool.query("SELECT Id, Password FROM Usuarios WHERE Password IS NOT NULL AND Password NOT LIKE '$2%'");
+        for (const u of r.rows) {
+            const plano = u.password || u.Password;
+            const hash = await bcrypt.hash(String(plano), 10);
+            await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, u.id || u.Id]);
+        }
+        if (r.rows.length) console.log(`Contraseñas pasadas a hash: ${r.rows.length}`);
+    } catch (e) { console.error('No se pudo revisar las contraseñas:', e.message); }
+})();
+
+// ==========================================
+// SESIÓN CON TOKEN FIRMADO (sin librerías extra)
+// ==========================================
+let SECRET = process.env.TOKEN_SECRET || '';
+if (!SECRET) {
+    console.warn('⚠️  Falta TOKEN_SECRET en Render: se usa una clave temporal y las sesiones se cierran en cada reinicio.');
+    SECRET = crypto.randomBytes(48).toString('hex');
+} else if (SECRET.length < 32) {
+    console.warn('⚠️  TOKEN_SECRET es corta (menos de 32 caracteres). Conviene una más larga.');
+}
+const DIAS_TOKEN = 30;
+const firmarToken = (uid) => {
+    const payload = Buffer.from(JSON.stringify({ u: uid, e: Date.now() + DIAS_TOKEN * 86400000 })).toString('base64url');
+    const firma = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+    return payload + '.' + firma;
+};
+const verificarToken = (token) => {
+    try {
+        const [payload, firma] = String(token || '').split('.');
+        if (!payload || !firma) return null;
+        const esperada = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+        const a = Buffer.from(firma), b = Buffer.from(esperada);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+        const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (!data.u || !data.e || data.e < Date.now()) return null;
+        return Number(data.u);
+    } catch (e) { return null; }
+};
+
+// ==========================================
+// LÍMITES DE INTENTOS (en memoria)
+// ==========================================
+const contadores = new Map(); // clave -> { n, reset }
+setInterval(() => {
+    const ahora = Date.now();
+    for (const [k, v] of contadores) if (v.reset <= ahora) contadores.delete(k);
+}, 60000).unref();
+
+const tocar = (clave, ventanaMs) => {
+    const ahora = Date.now();
+    let c = contadores.get(clave);
+    if (!c || c.reset <= ahora) { c = { n: 0, reset: ahora + ventanaMs }; contadores.set(clave, c); }
+    c.n++;
+    return c;
+};
+const consultar = (clave) => {
+    const c = contadores.get(clave);
+    return c && c.reset > Date.now() ? c : null;
+};
+const limpiar = (clave) => contadores.delete(clave);
+
+const VENTANA_LOGIN = 15 * 60 * 1000;
+const MAX_FALLOS_USUARIO = 8;   // por IP + nombre
+const MAX_FALLOS_IP = 40;       // por IP (en un gimnasio muchos comparten la misma IP del wifi)
+
+// ==========================================
+// VALIDACIÓN
+// ==========================================
+const esTexto = (v, min, max) => typeof v === 'string' && v.trim().length >= min && v.length <= max;
+const numEntre = (v, min, max) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+};
+const entero = (v, min, max) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= min && n <= max ? n : null;
+};
+const fechaValida = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const OBJETIVOS = ['mantenimiento', 'definicion', 'volumen'];
+const setsValidos = (s) => {
+    if (typeof s !== 'string' || s.length > 20000) return false;
+    try { return Array.isArray(JSON.parse(s)); } catch (e) { return false; }
+};
+const escaparLike = (s) => s.replace(/[\\%_]/g, (m) => '\\' + m);
 
 const normalizarUsuario = (u) => {
-    const plan = u.plan_efectivo || 'free';
-    const planVence = u.plan_vence_txt || null;
     const id = u.id || u.Id;
     const nombre = u.nombre || u.Nombre;
     const peso = u.peso || u.Peso;
@@ -52,27 +163,137 @@ const normalizarUsuario = (u) => {
         actividad, Actividad: actividad,
         objetivo, Objetivo: objetivo,
         foto, Foto: foto,
-        plan, Plan: plan,
-        planVence, PlanVence: planVence
+        acceso: true
     };
 };
+const COLUMNAS_USUARIO = 'Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto';
 
-// Diagnóstico: abrí /api/health en el navegador para ver si la base responde
+const falla = (res, err, mensaje, codigo = 500) => {
+    console.error(mensaje + ':', err && err.message ? err.message : err);
+    res.status(codigo).json({ error: mensaje });
+};
+
+// Diagnóstico mínimo: abrí /api/health. Los detalles de un error quedan en los Logs de Render.
 app.get('/api/health', async (req, res) => {
     try {
         await pool.query('SELECT 1');
-        res.json({ ok: true, database: 'conectada', DATABASE_URL_definida: !!process.env.DATABASE_URL });
+        res.json({ ok: true });
     } catch (e) {
-        res.status(500).json({ ok: false, DATABASE_URL_definida: !!process.env.DATABASE_URL, error: e.message, codigo: e.code || null });
+        console.error('Health: la base no responde:', e.message, e.code || '');
+        res.status(500).json({ ok: false });
     }
 });
 
-// Ruta para buscar alimentos
-// ----------------------------------------------------------
-// Productos con marca: se buscan en Open Food Facts (Argentina) y se guardan
-// en tu tabla Alimentos. Sin duplicados: índice único por código de barras
-// y por nombre (si ya existe, se ignora).
-// ----------------------------------------------------------
+// ==========================================
+// REGISTRO Y LOGIN (públicos, con límites)
+// ==========================================
+app.post('/api/register', async (req, res) => {
+    try {
+        const ip = req.ip;
+        const claveReg = 'reg:' + ip;
+        const c = consultar(claveReg);
+        if (c && c.n >= 10) return res.status(429).json({ error: 'Demasiados registros desde esta conexión. Probá más tarde.' });
+
+        const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim() : '';
+        const password = typeof req.body.password === 'string' ? req.body.password : '';
+        if (!nombre || !password) return res.status(400).json({ error: 'Completá nombre y contraseña.' });
+        if (!/^[\p{L}\p{N} ._-]{3,30}$/u.test(nombre)) {
+            return res.status(400).json({ error: 'El nombre debe tener entre 3 y 30 caracteres (letras, números, espacio, punto, guion).' });
+        }
+        if (password.length < 6 || password.length > 64) {
+            return res.status(400).json({ error: 'La contraseña debe tener entre 6 y 64 caracteres.' });
+        }
+        tocar(claveReg, 60 * 60 * 1000);
+
+        const existe = await pool.query('SELECT Id FROM Usuarios WHERE Nombre = $1', [nombre]);
+        if (existe.rows.length > 0) return res.status(400).json({ error: 'Ese nombre ya está en uso.' });
+
+        const hash = await bcrypt.hash(password, 10);
+        await pool.query(
+            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo) VALUES ($1, $2, 75, 175, 20, 1.55, $3)',
+            [nombre, hash, 'mantenimiento']
+        );
+        res.json({ success: true, message: 'Usuario registrado correctamente' });
+    } catch (err) {
+        if (err && err.code === '23505') return res.status(400).json({ error: 'Ese nombre ya está en uso.' });
+        falla(res, err, 'No se pudo completar el registro');
+    }
+});
+
+app.post('/api/login', async (req, res) => {
+    try {
+        const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim() : '';
+        const password = typeof req.body.password === 'string' ? req.body.password : '';
+        if (!nombre || !password || nombre.length > 60 || password.length > 200) {
+            return res.status(401).json({ error: 'Nombre o contraseña incorrectos.' });
+        }
+
+        const kUser = `lu:${req.ip}|${nombre.toLowerCase()}`;
+        const kIp = `li:${req.ip}`;
+        const bU = consultar(kUser), bI = consultar(kIp);
+        if ((bU && bU.n >= MAX_FALLOS_USUARIO) || (bI && bI.n >= MAX_FALLOS_IP)) {
+            const reset = Math.max(bU ? bU.reset : 0, bI ? bI.reset : 0);
+            res.set('Retry-After', String(Math.ceil((reset - Date.now()) / 1000)));
+            return res.status(429).json({ error: 'Demasiados intentos. Esperá unos minutos y probá de nuevo.' });
+        }
+
+        const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ', Password FROM Usuarios WHERE Nombre = $1', [nombre]);
+        const u = r.rows[0];
+        const stored = u ? (u.password || u.Password) : null;
+
+        let ok = false;
+        if (u && isHash(stored)) {
+            ok = await bcrypt.compare(password, stored);
+        } else if (u && typeof stored === 'string') {
+            // Cuenta que todavía tiene la contraseña sin hash (el arranque del servidor las convierte)
+            const a = Buffer.from(stored), b = Buffer.from(password);
+            ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+            if (ok) {
+                const hash = await bcrypt.hash(password, 10);
+                await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, u.id || u.Id]);
+            }
+        } else {
+            await bcrypt.compare(password, DUMMY_HASH); // mismo tiempo de respuesta si el usuario no existe
+        }
+
+        if (!ok) {
+            tocar(kUser, VENTANA_LOGIN);
+            tocar(kIp, VENTANA_LOGIN);
+            return res.status(401).json({ error: 'Nombre o contraseña incorrectos.' });
+        }
+
+        limpiar(kUser);
+        res.json({ success: true, token: firmarToken(Number(u.id || u.Id)), usuario: normalizarUsuario(u) });
+    } catch (err) {
+        falla(res, err, 'No se pudo iniciar sesión');
+    }
+});
+
+// ==========================================
+// PORTERO: todo lo demás de /api exige sesión y los datos son siempre los de quien inició sesión
+// ==========================================
+app.use('/api', (req, res, next) => {
+    if (req.path === '/health') return next();
+    const auth = req.headers.authorization || '';
+    const uid = verificarToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+    if (!uid) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+
+    // Las rutas /usuario/:id solo pueden ser del propio usuario
+    const mu = req.path.match(/^\/usuario\/(\d+)(\/|$)/);
+    if (mu && Number(mu[1]) !== uid) return res.status(403).json({ error: 'No permitido.' });
+
+    // Tope de pedidos por usuario (frena abusos sin molestar el uso normal)
+    const c = tocar('u:' + uid, 60 * 1000);
+    if (c.n > 400) return res.status(429).json({ error: 'Demasiados pedidos. Esperá un momento.' });
+
+    req.uid = uid; // a partir de acá, el único usuario válido es este
+    next();
+});
+
+// ==========================================
+// ALIMENTOS (Open Food Facts + tu tabla)
+// Sin duplicados: índice único por código de barras y por nombre.
+// ==========================================
 const offCache = new Map(); // búsqueda -> hora de la última consulta
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
 
@@ -121,9 +342,9 @@ async function traerDeOpenFoodFacts(texto) {
 
 app.get('/api/alimentos', async (req, res) => {
     try {
-        const texto = String(req.query.buscar || '').trim();
+        const texto = String(req.query.buscar || '').trim().slice(0, 60);
         const palabras = texto.split(/\s+/).filter(Boolean).slice(0, 6);
-        const params = palabras.length ? palabras.map(w => `%${w}%`) : ['%'];
+        const params = palabras.length ? palabras.map(w => `%${escaparLike(w)}%`) : ['%'];
         const where = params.map((_, i) => `Nombre ILIKE $${i + 1}`).join(' AND ');
         const sql = `SELECT * FROM Alimentos WHERE ${where} ORDER BY LENGTH(Nombre) ASC, Nombre ASC LIMIT 60`;
         let resultado = await pool.query(sql, params);
@@ -134,384 +355,337 @@ app.get('/api/alimentos', async (req, res) => {
         }
         res.json(resultado.rows);
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al buscar alimentos" });
+        falla(res, error, 'Error al buscar alimentos');
     }
 });
 
 // ==========================================
 // RUTINAS Y ASISTENCIA
 // ==========================================
-
 app.get('/api/rutinas', async (req, res) => {
     try {
-        const { usuarioId } = req.query;
-        if (!usuarioId || usuarioId === 'undefined') {
-            return res.json([]);
-        }
-        const resultado = await pool.query('SELECT * FROM RutinasEntrenamiento WHERE UsuarioId = $1', [usuarioId]);
-        res.json(resultado.rows);
+        const r = await pool.query('SELECT * FROM RutinasEntrenamiento WHERE UsuarioId = $1', [req.uid]);
+        res.json(r.rows);
     } catch (error) {
-        console.error("DETALLE DE ERROR EN /api/rutinas:", error);
-        res.status(500).json({ error: error.message });
+        falla(res, error, 'Error al leer las rutinas');
     }
 });
 
 app.post('/api/rutinas', async (req, res) => {
     try {
-        const { usuarioId, diaSemana, ejercicio, setsJson } = req.body;
+        const { diaSemana, ejercicio, setsJson } = req.body;
+        const dia = entero(diaSemana, 1, 14);
+        if (dia === null || !esTexto(ejercicio, 1, 150) || !setsValidos(setsJson)) {
+            return res.status(400).json({ error: 'Datos inválidos' });
+        }
         await pool.query(
             'INSERT INTO RutinasEntrenamiento (UsuarioId, DiaSemana, NombreEjercicio, SetsJson) VALUES ($1, $2, $3, $4)',
-            [usuarioId, diaSemana, ejercicio, setsJson]
+            [req.uid, dia, ejercicio.trim(), setsJson]
         );
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al guardar el ejercicio" });
-    }
-});
-
-app.put('/api/rutinas/:id', async (req, res) => {
-    try {
-        const { id } = req.params;
-        const { setsJson } = req.body;
-        await pool.query('UPDATE RutinasEntrenamiento SET SetsJson = $1 WHERE Id = $2', [setsJson, id]);
-        res.json({ success: true });
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al actualizar el ejercicio" });
-    }
-});
-
-// Eliminar un día completo: borra sus ejercicios y corre los días siguientes hacia atrás
-app.delete('/api/rutinas/dia', async (req, res) => {
-    try {
-        const { usuarioId, dia } = req.query;
-        if (!usuarioId || !dia) return res.status(400).json({ error: 'Faltan datos' });
-        await pool.query('DELETE FROM RutinasEntrenamiento WHERE UsuarioId = $1 AND DiaSemana = $2', [usuarioId, dia]);
-        await pool.query('UPDATE RutinasEntrenamiento SET DiaSemana = DiaSemana - 1 WHERE UsuarioId = $1 AND DiaSemana > $2', [usuarioId, dia]);
-        res.json({ success: true });
-    } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al eliminar el día" });
+        falla(res, error, 'Error al guardar el ejercicio');
     }
 });
 
 // Agregar varios ejercicios de una vez (rutinas listas / duplicar día)
 app.post('/api/rutinas/lote', async (req, res) => {
+    const items = req.body.items;
+    if (!Array.isArray(items) || items.length === 0 || items.length > 200) return res.status(400).json({ error: 'Datos inválidos' });
+    const limpios = [];
+    for (const it of items) {
+        const dia = it ? entero(it.diaSemana, 1, 14) : null;
+        if (dia === null || !esTexto(it.ejercicio, 1, 150) || !setsValidos(it.setsJson)) return res.status(400).json({ error: 'Datos inválidos' });
+        limpios.push([req.uid, dia, it.ejercicio.trim(), it.setsJson]);
+    }
+    let client;
     try {
-        const { usuarioId, items } = req.body;
-        if (!usuarioId || !Array.isArray(items) || items.length === 0 || items.length > 200) return res.status(400).json({ error: 'Datos inválidos' });
-        for (const it of items) {
-            await pool.query(
-                'INSERT INTO RutinasEntrenamiento (UsuarioId, DiaSemana, NombreEjercicio, SetsJson) VALUES ($1, $2, $3, $4)',
-                [usuarioId, it.diaSemana, it.ejercicio, it.setsJson]
-            );
+        client = await pool.connect();
+        await client.query('BEGIN');
+        for (const v of limpios) {
+            await client.query('INSERT INTO RutinasEntrenamiento (UsuarioId, DiaSemana, NombreEjercicio, SetsJson) VALUES ($1, $2, $3, $4)', v);
         }
+        await client.query('COMMIT');
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al guardar la rutina" });
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        falla(res, error, 'Error al guardar la rutina');
+    } finally {
+        if (client) client.release();
+    }
+});
+
+// Eliminar un día completo: borra sus ejercicios y corre los días siguientes hacia atrás
+app.delete('/api/rutinas/dia', async (req, res) => {
+    const dia = entero(req.query.dia, 1, 14);
+    if (dia === null) return res.status(400).json({ error: 'Faltan datos' });
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        await client.query('DELETE FROM RutinasEntrenamiento WHERE UsuarioId = $1 AND DiaSemana = $2', [req.uid, dia]);
+        await client.query('UPDATE RutinasEntrenamiento SET DiaSemana = DiaSemana - 1 WHERE UsuarioId = $1 AND DiaSemana > $2', [req.uid, dia]);
+        await client.query('COMMIT');
+        res.json({ success: true });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        falla(res, error, 'Error al eliminar el día');
+    } finally {
+        if (client) client.release();
+    }
+});
+
+app.put('/api/rutinas/:id', async (req, res) => {
+    try {
+        const id = entero(req.params.id, 1, 2147483647);
+        if (id === null || !setsValidos(req.body.setsJson)) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('UPDATE RutinasEntrenamiento SET SetsJson = $1 WHERE Id = $2 AND UsuarioId = $3', [req.body.setsJson, id, req.uid]);
+        res.json({ success: true });
+    } catch (error) {
+        falla(res, error, 'Error al actualizar el ejercicio');
     }
 });
 
 app.delete('/api/rutinas/:id', async (req, res) => {
     try {
-        const { id } = req.params;
-        await pool.query('DELETE FROM RutinasEntrenamiento WHERE Id = $1', [id]);
+        const id = entero(req.params.id, 1, 2147483647);
+        if (id === null) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('DELETE FROM RutinasEntrenamiento WHERE Id = $1 AND UsuarioId = $2', [id, req.uid]);
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al eliminar el ejercicio" });
+        falla(res, error, 'Error al eliminar el ejercicio');
     }
 });
 
 app.get('/api/asistencia', async (req, res) => {
     try {
-        const { usuarioId } = req.query;
-        if (!usuarioId || usuarioId === 'undefined') {
-            return res.json([]);
-        }
-        const resultado = await pool.query("SELECT UsuarioId, TO_CHAR(Fecha::date, 'YYYY-MM-DD') AS fecha, Asistio FROM AsistenciaGimnasio WHERE UsuarioId = $1", [usuarioId]);
-        res.json(resultado.rows);
+        const r = await pool.query("SELECT UsuarioId, TO_CHAR(Fecha::date, 'YYYY-MM-DD') AS fecha, Asistio FROM AsistenciaGimnasio WHERE UsuarioId = $1", [req.uid]);
+        res.json(r.rows);
     } catch (error) {
-        console.error("DETALLE DE ERROR EN /api/asistencia:", error);
-        res.status(500).json({ error: error.message });
+        falla(res, error, 'Error al leer la asistencia');
     }
 });
 
 app.post('/api/asistencia', async (req, res) => {
     try {
-        const { usuarioId, fecha, asistio } = req.body;
+        const { fecha, asistio } = req.body;
+        if (!fechaValida(fecha) || typeof asistio !== 'boolean') return res.status(400).json({ error: 'Datos inválidos' });
         if (asistio) {
             await pool.query(`
-                INSERT INTO AsistenciaGimnasio (UsuarioId, Fecha, Asistio) 
+                INSERT INTO AsistenciaGimnasio (UsuarioId, Fecha, Asistio)
                 VALUES ($1, $2, TRUE)
                 ON CONFLICT (UsuarioId, Fecha) DO UPDATE SET Asistio = TRUE
-            `, [usuarioId, fecha]);
+            `, [req.uid, fecha]);
         } else {
-            await pool.query('DELETE FROM AsistenciaGimnasio WHERE UsuarioId = $1 AND Fecha = $2', [usuarioId, fecha]);
+            await pool.query('DELETE FROM AsistenciaGimnasio WHERE UsuarioId = $1 AND Fecha = $2', [req.uid, fecha]);
         }
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al actualizar la asistencia" });
+        falla(res, error, 'Error al actualizar la asistencia');
     }
 });
 
 // ==========================================
-// AUTENTICACIÓN Y PERFIL
+// PERFIL
 // ==========================================
-
-app.post('/api/register', async (req, res) => {
+app.get('/api/usuario/:id', async (req, res) => {
     try {
-        const { nombre, password } = req.body;
-        if (!nombre || !password) {
-            return res.status(400).json({ error: 'Completá nombre y contraseña.' });
-        }
-        const existe = await pool.query('SELECT Id FROM Usuarios WHERE Nombre = $1', [nombre]);
-
-        if (existe.rows.length > 0) {
-            return res.status(400).json({ error: 'Ese nombre ya está en uso.' });
-        }
-
-        const hash = await bcrypt.hash(password, 10);
-        await pool.query(
-            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo) VALUES ($1, $2, 75, 175, 20, 1.55, $3)',
-            [nombre, hash, 'mantenimiento']
-        );
-
-        res.json({ success: true, message: 'Usuario registrado correctamente' });
-    } catch (err) {
-        console.error("Error en registro:", err);
-        res.status(500).json({ error: err.message });
-    }
-});
-
-app.post('/api/login', async (req, res) => {
-    try {
-        const { nombre, password } = req.body;
-        const resultado = await pool.query(
-            'SELECT Id, Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo, Foto, ' + PLAN_SQL + ' FROM Usuarios WHERE Nombre = $1',
-            [nombre]
-        );
-
-        if (resultado.rows.length === 0) {
-            return res.status(401).json({ error: 'Nombre o contraseña incorrectos.' });
-        }
-
-        const u = resultado.rows[0];
-        const stored = u.password || u.Password;
-        const userId = u.id || u.Id;
-        let ok = false;
-
-        if (isHash(stored)) {
-            ok = await bcrypt.compare(password || '', stored);
-        } else if (stored === password) {
-            // Cuenta antigua con contraseña en texto plano: se migra a hash al iniciar sesión
-            ok = true;
-            const hash = await bcrypt.hash(password, 10);
-            await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, userId]);
-        }
-
-        if (!ok) {
-            return res.status(401).json({ error: 'Nombre o contraseña incorrectos.' });
-        }
-
-        res.json({ success: true, usuario: normalizarUsuario(u) });
-    } catch (err) {
-        console.error("Error en login:", err);
-        res.status(500).json({ error: err.message });
+        const r = await pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]);
+        if (r.rows.length === 0) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
+    } catch (error) {
+        falla(res, error, 'Error al leer el usuario');
     }
 });
 
 app.put('/api/usuario/:id', async (req, res) => {
     try {
-        const { id } = req.params;
-        const { peso, altura, edad, actividad, objetivo } = req.body;
+        const peso = numEntre(req.body.peso, 20, 400);
+        const altura = numEntre(req.body.altura, 80, 260);
+        const edad = numEntre(req.body.edad, 10, 100);
+        const actividad = numEntre(req.body.actividad, 1, 2.5);
+        const objetivo = OBJETIVOS.includes(req.body.objetivo) ? req.body.objetivo : null;
+        if (peso === null || altura === null || edad === null || actividad === null || objetivo === null) {
+            return res.status(400).json({ error: 'Revisá los datos: peso, altura, edad, actividad u objetivo no son válidos.' });
+        }
         await pool.query(
             'UPDATE Usuarios SET Peso = $1, Altura = $2, Edad = $3, Actividad = $4, Objetivo = $5 WHERE Id = $6',
-            [peso, altura, edad, actividad, objetivo, id]
+            [peso, altura, edad, actividad, objetivo, req.uid]
         );
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al actualizar el perfil del usuario" });
-    }
-});
-
-app.get('/api/usuario/:id', async (req, res) => {
-    try {
-        const r = await pool.query(
-            'SELECT Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, ' + PLAN_SQL + ' FROM Usuarios WHERE Id = $1',
-            [req.params.id]
-        );
-        if (r.rows.length === 0) {
-            return res.status(404).json({ error: 'Usuario no encontrado.' });
-        }
-        res.json({ success: true, usuario: normalizarUsuario(r.rows[0]) });
-    } catch (error) {
-        console.error("Error al leer el usuario:", error);
-        res.status(500).json({ error: "Error al leer el usuario" });
+        falla(res, error, 'Error al actualizar el perfil del usuario');
     }
 });
 
 app.put('/api/usuario/:id/password', async (req, res) => {
     try {
-        const { id } = req.params;
         const { actual, nueva } = req.body;
-
-        if (!nueva || String(nueva).length < 6) {
-            return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+        if (typeof nueva !== 'string' || nueva.length < 6 || nueva.length > 64) {
+            return res.status(400).json({ error: 'La nueva contraseña debe tener entre 6 y 64 caracteres.' });
         }
+        const kPw = 'pw:' + req.uid;
+        const b = consultar(kPw);
+        if (b && b.n >= 5) return res.status(429).json({ error: 'Demasiados intentos. Esperá unos minutos.' });
 
-        const r = await pool.query('SELECT Password FROM Usuarios WHERE Id = $1', [id]);
-        if (r.rows.length === 0) {
-            return res.status(404).json({ error: 'Usuario no encontrado.' });
-        }
+        const r = await pool.query('SELECT Password FROM Usuarios WHERE Id = $1', [req.uid]);
+        if (r.rows.length === 0) return res.status(404).json({ error: 'Usuario no encontrado.' });
 
         const stored = r.rows[0].password || r.rows[0].Password;
-        const ok = isHash(stored) ? await bcrypt.compare(actual || '', stored) : stored === actual;
+        const ok = isHash(stored) ? await bcrypt.compare(String(actual || ''), stored) : false;
         if (!ok) {
+            tocar(kPw, VENTANA_LOGIN);
             return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
         }
+        limpiar(kPw);
 
         const hash = await bcrypt.hash(nueva, 10);
-        await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, id]);
+        await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, req.uid]);
         res.json({ success: true });
     } catch (error) {
-        console.error("Error al cambiar contraseña:", error);
-        res.status(500).json({ error: "Error al cambiar la contraseña" });
+        falla(res, error, 'Error al cambiar la contraseña');
     }
 });
 
 app.put('/api/usuario/:id/foto', async (req, res) => {
     try {
-        const { id } = req.params;
         const { foto } = req.body;
-        if (typeof foto !== 'string' || !foto.startsWith('data:image/') || foto.length > 500000) {
+        if (typeof foto !== 'string' || foto.length > 500000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(foto)) {
             return res.status(400).json({ error: 'Imagen inválida o demasiado grande.' });
         }
-        await pool.query('UPDATE Usuarios SET Foto = $1 WHERE Id = $2', [foto, id]);
+        await pool.query('UPDATE Usuarios SET Foto = $1 WHERE Id = $2', [foto, req.uid]);
         res.json({ success: true });
     } catch (error) {
-        console.error("Error al guardar foto:", error);
-        res.status(500).json({ error: "Error al guardar la foto" });
+        falla(res, error, 'Error al guardar la foto');
     }
 });
 
 app.get('/api/usuario/:id/config', async (req, res) => {
     try {
-        const r = await pool.query('SELECT Config FROM Usuarios WHERE Id = $1', [req.params.id]);
+        const r = await pool.query('SELECT Config FROM Usuarios WHERE Id = $1', [req.uid]);
         let cfg = {};
         const raw = r.rows[0] && (r.rows[0].config || r.rows[0].Config);
         if (raw) { try { cfg = JSON.parse(raw); } catch (e) { cfg = {}; } }
         res.json({ config: cfg });
     } catch (error) {
-        console.error("Error al leer configuración:", error);
-        res.status(500).json({ error: "Error al leer la configuración" });
+        falla(res, error, 'Error al leer la configuración');
     }
 });
 
 app.put('/api/usuario/:id/config', async (req, res) => {
     try {
         const { config } = req.body;
-        if (!config || typeof config !== 'object') {
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
             return res.status(400).json({ error: 'Configuración inválida.' });
         }
         const texto = JSON.stringify(config);
-        if (texto.length > 100000) {
-            return res.status(400).json({ error: 'Configuración demasiado grande.' });
-        }
-        await pool.query('UPDATE Usuarios SET Config = $1 WHERE Id = $2', [texto, req.params.id]);
+        if (texto.length > 100000) return res.status(400).json({ error: 'Configuración demasiado grande.' });
+        await pool.query('UPDATE Usuarios SET Config = $1 WHERE Id = $2', [texto, req.uid]);
         res.json({ success: true });
     } catch (error) {
-        console.error("Error al guardar configuración:", error);
-        res.status(500).json({ error: "Error al guardar la configuración" });
+        falla(res, error, 'Error al guardar la configuración');
     }
 });
 
 // ==========================================
 // CONSUMO NUTRICIONAL
 // ==========================================
-
 app.get('/api/consumo', async (req, res) => {
     try {
-        const { usuarioId, fecha } = req.query;
-        if (!usuarioId || usuarioId === 'undefined') {
-            return res.json([]);
-        }
-        const resultado = await pool.query('SELECT * FROM ConsumoNutricional WHERE UsuarioId = $1 AND Fecha = $2', [usuarioId, fecha]);
-        res.json(resultado.rows);
+        const { fecha } = req.query;
+        if (!fechaValida(fecha)) return res.json([]);
+        const r = await pool.query('SELECT * FROM ConsumoNutricional WHERE UsuarioId = $1 AND Fecha = $2', [req.uid, fecha]);
+        res.json(r.rows);
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al obtener el consumo nutricional" });
+        falla(res, error, 'Error al obtener el consumo nutricional');
     }
 });
 
 app.post('/api/consumo', async (req, res) => {
     try {
-        const { usuarioId, fecha, nombre, medidaTexto, calorias, proteinas, carbohidratos, grasas } = req.body;
+        const { fecha, nombre, medidaTexto } = req.body;
+        const calorias = numEntre(req.body.calorias, 0, 20000);
+        const proteinas = numEntre(req.body.proteinas, 0, 5000);
+        const carbohidratos = numEntre(req.body.carbohidratos, 0, 5000);
+        const grasas = numEntre(req.body.grasas, 0, 5000);
+        if (!fechaValida(fecha) || !esTexto(nombre, 1, 150) || !esTexto(String(medidaTexto || ''), 0, 120)
+            || calorias === null || proteinas === null || carbohidratos === null || grasas === null) {
+            return res.status(400).json({ error: 'Datos inválidos' });
+        }
         await pool.query(
             'INSERT INTO ConsumoNutricional (UsuarioId, Fecha, Nombre, MedidaTexto, Calorias, Proteinas, Carbohidratos, Grasas) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-            [usuarioId, fecha, nombre, medidaTexto, calorias, proteinas, carbohidratos, grasas]
+            [req.uid, fecha, nombre.trim(), String(medidaTexto || ''), calorias, proteinas, carbohidratos, grasas]
         );
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al guardar el alimento consumido" });
+        falla(res, error, 'Error al guardar el alimento consumido');
     }
 });
 
 app.delete('/api/consumo/:id', async (req, res) => {
     try {
-        const { id } = req.params;
-        await pool.query('DELETE FROM ConsumoNutricional WHERE Id = $1', [id]);
+        const id = entero(req.params.id, 1, 2147483647);
+        if (id === null) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('DELETE FROM ConsumoNutricional WHERE Id = $1 AND UsuarioId = $2', [id, req.uid]);
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al eliminar el alimento consumido" });
+        falla(res, error, 'Error al eliminar el alimento consumido');
     }
 });
 
 // ==========================================
 // HISTORIAL DE CARGAS
 // ==========================================
-
 app.get('/api/historial-cargas', async (req, res) => {
     try {
-        const { usuarioId, ejercicio } = req.query;
-        if (!usuarioId || usuarioId === 'undefined') {
-            return res.json([]);
-        }
-        const resultado = await pool.query(
+        const { ejercicio } = req.query;
+        if (!esTexto(ejercicio, 1, 150)) return res.json([]);
+        const r = await pool.query(
             "SELECT TO_CHAR(Fecha::date, 'YYYY-MM-DD') AS fecha, PesoMaximo FROM HistorialCargas WHERE UsuarioId = $1 AND Ejercicio = $2 ORDER BY fecha ASC",
-            [usuarioId, ejercicio]
+            [req.uid, ejercicio]
         );
-        res.json(resultado.rows);
+        res.json(r.rows);
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al obtener el historial de cargas" });
+        falla(res, error, 'Error al obtener el historial de cargas');
     }
 });
 
 app.post('/api/historial-cargas', async (req, res) => {
     try {
-        const { usuarioId, fecha, ejercicio, pesoMaximo } = req.body;
+        const { fecha, ejercicio } = req.body;
+        const pesoMaximo = numEntre(req.body.pesoMaximo, 0, 1000);
+        if (!fechaValida(fecha) || !esTexto(ejercicio, 1, 150) || pesoMaximo === null) return res.status(400).json({ error: 'Datos inválidos' });
         await pool.query(`
-            INSERT INTO HistorialCargas (UsuarioId, Fecha, Ejercicio, PesoMaximo) 
+            INSERT INTO HistorialCargas (UsuarioId, Fecha, Ejercicio, PesoMaximo)
             VALUES ($1, $2, $3, $4)
             ON CONFLICT (UsuarioId, Fecha, Ejercicio) DO UPDATE SET PesoMaximo = $4
-        `, [usuarioId, fecha, ejercicio, pesoMaximo]);
+        `, [req.uid, fecha, ejercicio.trim(), pesoMaximo]);
         res.json({ success: true });
     } catch (error) {
-        console.error(error);
-        res.status(500).json({ error: "Error al guardar el historial de cargas" });
+        falla(res, error, 'Error al guardar el historial de cargas');
     }
 });
 
-app.get('/', (req, res) => {
-    res.sendFile(__dirname + '/index.html');
+// Cualquier otra ruta de la API que no exista
+app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));
+
+// ==========================================
+// PÁGINA: se entrega SOLO index.html.
+// (Antes se servía toda la carpeta y cualquiera podía descargar server.js, los .sql, etc.)
+// ==========================================
+const enviarApp = (req, res) => {
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(path.join(__dirname, 'index.html'));
+};
+app.get(['/', '/index.html'], enviarApp);
+app.use((req, res) => res.status(404).type('text/plain').send('No encontrado'));
+
+// Errores de formato (JSON roto, cuerpo demasiado grande, etc.)
+app.use((err, req, res, next) => {
+    if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'Datos demasiado grandes.' });
+    if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Datos inválidos.' });
+    console.error('Error no controlado:', err && err.message ? err.message : err);
+    res.status(500).json({ error: 'Error de servidor' });
 });
 
 const PORT = process.env.PORT || 3000;
