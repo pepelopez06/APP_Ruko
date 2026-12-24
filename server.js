@@ -78,6 +78,15 @@ const listo = (async () => {
         await pool.query('ALTER TABLE Gimnasios ADD COLUMN IF NOT EXISTS DiasGracia INT NOT NULL DEFAULT 5');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_usuarios_profesor ON Usuarios (ProfesorId)');
         await pool.query('ALTER TABLE RutinasEntrenamiento ADD COLUMN IF NOT EXISTS CreadaPor INT');
+        await pool.query(`CREATE TABLE IF NOT EXISTS PlantillasRutina (
+            Id SERIAL PRIMARY KEY,
+            UsuarioId INT NOT NULL REFERENCES Usuarios(Id) ON DELETE CASCADE,
+            Nombre TEXT NOT NULL,
+            Dias TEXT NOT NULL,
+            CreadoEn TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`);
+        await pool.query('ALTER TABLE PlantillasRutina ENABLE ROW LEVEL SECURITY');
+        await pool.query('CREATE INDEX IF NOT EXISTS idx_plantillas_usuario ON PlantillasRutina (UsuarioId)');
     } catch (e) { console.error('No se pudieron preparar las tablas de gimnasios:', e.message); }
     // Cualquier contraseña que siga guardada en texto plano pasa a hash
     try {
@@ -886,6 +895,107 @@ app.delete('/api/gimnasio/alumnos/:id/rutinas/:rid', soloRol('dueno', 'profesor'
         await pool.query('DELETE FROM RutinasEntrenamiento WHERE Id = $1 AND UsuarioId = $2', [rid, id]);
         res.json({ success: true });
     } catch (error) { falla(res, error, 'Error al eliminar el ejercicio'); }
+});
+
+// ------------------------------------------
+// Rutinas armadas de cada profesor (plantillas)
+// Dias = [ [ { ejercicio, sets:[{reps,weight}] }, ... ], ... ]  (un arreglo por día)
+// ------------------------------------------
+const MAX_PLANTILLAS = 30;
+const limpiarDias = (dias) => {
+    if (!Array.isArray(dias) || dias.length < 1 || dias.length > 14) return null;
+    const out = [];
+    for (const d of dias) {
+        if (!Array.isArray(d) || d.length < 1 || d.length > 40) return null;
+        const ejs = [];
+        for (const e of d) {
+            if (!e || !esTexto(e.ejercicio, 1, 150) || !Array.isArray(e.sets) || e.sets.length < 1 || e.sets.length > 20) return null;
+            const sets = [];
+            for (const st of e.sets) {
+                const reps = Number(st && st.reps), weight = Number(st && st.weight);
+                if (!Number.isFinite(reps) || reps < 0 || reps > 999 || !Number.isFinite(weight) || weight < 0 || weight > 2000) return null;
+                sets.push({ reps, weight });
+            }
+            ejs.push({ ejercicio: e.ejercicio.trim(), sets });
+        }
+        out.push(ejs);
+    }
+    return out;
+};
+const filaPlantilla = (x) => ({ id: x.id || x.Id, nombre: x.nombre || x.Nombre, dias: JSON.parse(x.dias || x.Dias) });
+
+app.get('/api/gimnasio/plantillas', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const r = await pool.query('SELECT Id, Nombre, Dias FROM PlantillasRutina WHERE UsuarioId = $1 ORDER BY Nombre ASC', [req.uid]);
+        res.json(r.rows.map(filaPlantilla));
+    } catch (error) { falla(res, error, 'Error al leer las rutinas'); }
+});
+
+app.post('/api/gimnasio/plantillas', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const dias = limpiarDias(req.body.dias);
+        if (!esTexto(req.body.nombre, 1, 60) || !dias) return res.status(400).json({ error: 'Datos inválidos' });
+        const c = await pool.query('SELECT COUNT(*) AS n FROM PlantillasRutina WHERE UsuarioId = $1', [req.uid]);
+        if (Number(c.rows[0].n) >= MAX_PLANTILLAS) return res.status(400).json({ error: 'Llegaste al máximo de rutinas guardadas.' });
+        const r = await pool.query('INSERT INTO PlantillasRutina (UsuarioId, Nombre, Dias) VALUES ($1, $2, $3) RETURNING Id', [req.uid, req.body.nombre.trim(), JSON.stringify(dias)]);
+        res.json({ success: true, id: r.rows[0].id || r.rows[0].Id });
+    } catch (error) { falla(res, error, 'Error al guardar la rutina'); }
+});
+
+app.put('/api/gimnasio/plantillas/:id', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = entero(req.params.id, 1, 2147483647);
+        const dias = limpiarDias(req.body.dias);
+        if (id === null || !esTexto(req.body.nombre, 1, 60) || !dias) return res.status(400).json({ error: 'Datos inválidos' });
+        const r = await pool.query('UPDATE PlantillasRutina SET Nombre = $1, Dias = $2 WHERE Id = $3 AND UsuarioId = $4', [req.body.nombre.trim(), JSON.stringify(dias), id, req.uid]);
+        if (!r.rowCount) return res.status(404).json({ error: 'Rutina no encontrada.' });
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'Error al guardar la rutina'); }
+});
+
+app.delete('/api/gimnasio/plantillas/:id', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const id = entero(req.params.id, 1, 2147483647);
+        if (id === null) return res.status(400).json({ error: 'Datos inválidos' });
+        await pool.query('DELETE FROM PlantillasRutina WHERE Id = $1 AND UsuarioId = $2', [id, req.uid]);
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'Error al eliminar la rutina'); }
+});
+
+// Asigna una de MIS rutinas a un alumno: reemplaza lo que tenía o se agrega al final
+app.post('/api/gimnasio/alumnos/:id/asignar-plantilla', soloRol('dueno', 'profesor'), async (req, res) => {
+    let client;
+    try {
+        const id = await alumnoEditable(req, req.params.id);
+        if (!id) return sinPermiso(res);
+        const pid = entero(req.body.plantillaId, 1, 2147483647);
+        const modo = req.body.modo === 'agregar' ? 'agregar' : (req.body.modo === 'reemplazar' ? 'reemplazar' : null);
+        if (pid === null || !modo) return res.status(400).json({ error: 'Datos inválidos' });
+        const p = await pool.query('SELECT Dias FROM PlantillasRutina WHERE Id = $1 AND UsuarioId = $2', [pid, req.uid]);
+        if (!p.rows[0]) return res.status(404).json({ error: 'Rutina no encontrada.' });
+        const dias = JSON.parse(p.rows[0].dias || p.rows[0].Dias);
+        client = await pool.connect();
+        await client.query('BEGIN');
+        let desde = 0;
+        if (modo === 'reemplazar') {
+            await client.query('DELETE FROM RutinasEntrenamiento WHERE UsuarioId = $1', [id]);
+        } else {
+            const m = await client.query('SELECT COALESCE(MAX(DiaSemana), 0) AS m FROM RutinasEntrenamiento WHERE UsuarioId = $1', [id]);
+            desde = Number(m.rows[0].m);
+        }
+        if (desde + dias.length > 14) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Con esa rutina el alumno pasaría de 14 días. Reemplazá la actual.' }); }
+        for (let i = 0; i < dias.length; i++) {
+            for (const e of dias[i]) {
+                await client.query('INSERT INTO RutinasEntrenamiento (UsuarioId, DiaSemana, NombreEjercicio, SetsJson, CreadaPor) VALUES ($1, $2, $3, $4, $5)',
+                    [id, desde + i + 1, e.ejercicio, JSON.stringify(e.sets), req.uid]);
+            }
+        }
+        await client.query('COMMIT');
+        res.json({ success: true });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        falla(res, error, 'Error al asignar la rutina');
+    } finally { if (client) client.release(); }
 });
 
 app.get('/api/gimnasio/panel', soloRol('dueno', 'profesor'), async (req, res) => {
