@@ -59,6 +59,10 @@ const listo = (async () => {
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS AceptoVersion TEXT');
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS AceptoEn TIMESTAMPTZ');
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Config TEXT');
+        // Versión de sesión: al cambiar o resetear la contraseña sube y las sesiones anteriores dejan de valer
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS TokenVer INTEGER NOT NULL DEFAULT 0');
+        // Clave temporal entregada por el gimnasio: obliga a elegir una nueva al ingresar
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS DebeCambiarClave BOOLEAN NOT NULL DEFAULT false');
     } catch (e) { console.error('No se pudieron revisar las columnas de Usuarios:', e.message); }
     // Gimnasios: cada uno tiene un código; los usuarios pueden pertenecer a uno o a ninguno (independientes)
     try {
@@ -115,8 +119,8 @@ if (!SECRET) {
     console.warn('⚠️  TOKEN_SECRET es corta (menos de 32 caracteres). Conviene una más larga.');
 }
 const DIAS_TOKEN = 30;
-const firmarToken = (uid) => {
-    const payload = Buffer.from(JSON.stringify({ u: uid, e: Date.now() + DIAS_TOKEN * 86400000 })).toString('base64url');
+const firmarToken = (uid, ver = 0) => {
+    const payload = Buffer.from(JSON.stringify({ u: uid, v: Number(ver) || 0, e: Date.now() + DIAS_TOKEN * 86400000 })).toString('base64url');
     const firma = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
     return payload + '.' + firma;
 };
@@ -129,7 +133,7 @@ const verificarToken = (token) => {
         if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
         const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
         if (!data.u || !data.e || data.e < Date.now()) return null;
-        return Number(data.u);
+        return { uid: Number(data.u), ver: Number(data.v) || 0 };
     } catch (e) { return null; }
 };
 
@@ -220,12 +224,13 @@ const normalizarUsuario = (u) => {
         foto, Foto: foto,
         gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre, activo: (u.gimnasioactivo !== undefined ? u.gimnasioactivo : u.GimnasioActivo) !== false } : null,
         aceptoVersion: u.aceptoversion || u.AceptoVersion || null,
+        debeCambiarClave: !!(u.debecambiarclave || u.DebeCambiarClave),
         rol, baja: !!(u.baja || u.Baja), cuotaHasta: cuotaTxt || null, cuotaEstado, graciaRestante,
         acceso: true
     };
 };
 const HOY_SQL = "(now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date";
-const COLUMNAS_USUARIO = "Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, Rol, Baja, AceptoVersion, "
+const COLUMNAS_USUARIO = "Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, Rol, Baja, AceptoVersion, TokenVer, DebeCambiarClave, "
     + "to_char(CuotaHasta, 'YYYY-MM-DD') AS CuotaTxt, "
     + "(CASE WHEN CuotaHasta IS NULL THEN NULL ELSE (" + HOY_SQL + " - CuotaHasta) END) AS Atraso, "
     + "(SELECT g.DiasGracia FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS Gracia, "
@@ -347,7 +352,7 @@ app.post('/api/login', async (req, res) => {
         }
 
         limpiar(kUser);
-        res.json({ success: true, token: firmarToken(Number(u.id || u.Id)), usuario: normalizarUsuario(u) });
+        res.json({ success: true, token: firmarToken(Number(u.id || u.Id), u.tokenver || u.TokenVer || 0), usuario: normalizarUsuario(u) });
     } catch (err) {
         falla(res, err, 'No se pudo iniciar sesión');
     }
@@ -357,12 +362,12 @@ app.post('/api/login', async (req, res) => {
 // PORTERO: todo lo demás de /api exige sesión, y los datos son siempre los de quien inició sesión.
 // Además, hay que pertenecer a un gimnasio activo (si no, solo se puede ver el perfil o ingresar un código).
 // ==========================================
-const estadoCache = new Map(); // uid -> { e, t }
+const estadoCache = new Map(); // uid -> { e, v, dc, t }
 const estadoDe = async (uid) => {
     const c = estadoCache.get(uid);
-    if (c && Date.now() - c.t < 15000) return c.e;
+    if (c && Date.now() - c.t < 15000) return c;
     const r = await pool.query(
-        'SELECT u.GimnasioId AS gid, g.Activo AS activo, u.Rol AS rol, u.Baja AS baja, g.DiasGracia AS gracia, '
+        'SELECT u.GimnasioId AS gid, g.Activo AS activo, u.Rol AS rol, u.Baja AS baja, g.DiasGracia AS gracia, u.TokenVer AS ver, u.DebeCambiarClave AS dc, '
         + '(CASE WHEN u.CuotaHasta IS NULL THEN NULL ELSE (' + HOY_SQL + ' - u.CuotaHasta) END) AS atraso '
         + 'FROM Usuarios u LEFT JOIN Gimnasios g ON g.Id = u.GimnasioId WHERE u.Id = $1', [uid]);
     if (r.rows.length === 0) return null; // usuario inexistente
@@ -373,8 +378,9 @@ const estadoDe = async (uid) => {
     else if (x.baja && x.rol !== 'dueno') e = 'BAJA';
     else if (x.rol === 'alumno' && x.atraso !== null && Number(x.atraso) > Number(x.gracia === null ? 5 : x.gracia)) e = 'CUOTA_VENCIDA';
     if (estadoCache.size > 5000) estadoCache.clear();
-    estadoCache.set(uid, { e, t: Date.now() });
-    return e;
+    const info = { e, v: Number(x.ver) || 0, dc: !!x.dc, t: Date.now() };
+    estadoCache.set(uid, info);
+    return info;
 };
 const MENSAJES_GYM = {
     GYM_NONE: 'Ingresá el código de tu gimnasio para usar RUKO.',
@@ -387,8 +393,9 @@ app.use('/api', async (req, res, next) => {
     try {
         if (req.path === '/health') return next();
         const auth = req.headers.authorization || '';
-        const uid = verificarToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
-        if (!uid) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        const tk = verificarToken(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+        if (!tk) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        const uid = tk.uid;
 
         // Las rutas /usuario/:id solo pueden ser del propio usuario
         const mu = req.path.match(/^\/usuario\/(\d+)(\/|$)/);
@@ -408,10 +415,16 @@ app.use('/api', async (req, res, next) => {
             || (req.method === 'GET' && req.path === `/usuario/${uid}/exportar`)
             || (req.method === 'POST' && req.path === `/usuario/${uid}/eliminar`);
         if (esPerfil) estadoCache.delete(uid);
-        if (!esPerfil && !esUnirse && !esDerecho) {
-            const e = await estadoDe(uid);
-            if (e === null) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
-            if (e !== 'OK') return res.status(403).json({ error: MENSAJES_GYM[e], codigo: e });
+        const info = await estadoDe(uid);
+        // Usuario borrado, o sesión anterior a un cambio/reseteo de contraseña: hay que iniciar sesión de nuevo
+        if (info === null || info.v !== tk.ver) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        // Con clave temporal solo se puede ver el perfil, cambiar la contraseña y ejercer los derechos
+        const esCambioClave = req.method === 'PUT' && req.path === `/usuario/${uid}/password`;
+        if (info.dc && !esPerfil && !esCambioClave && !esDerecho) {
+            return res.status(403).json({ error: 'Tenés que elegir una contraseña nueva para continuar.', codigo: 'CAMBIAR_CLAVE' });
+        }
+        if (!esPerfil && !esUnirse && !esDerecho && !esCambioClave) {
+            if (info.e !== 'OK') return res.status(403).json({ error: MENSAJES_GYM[info.e], codigo: info.e });
         }
         next();
     } catch (err) {
@@ -758,8 +771,10 @@ app.put('/api/usuario/:id/password', async (req, res) => {
         limpiar(kPw);
 
         const hash = await bcrypt.hash(nueva, 10);
-        await pool.query('UPDATE Usuarios SET Password = $1 WHERE Id = $2', [hash, req.uid]);
-        res.json({ success: true });
+        const up = await pool.query('UPDATE Usuarios SET Password = $1, TokenVer = TokenVer + 1, DebeCambiarClave = false WHERE Id = $2 RETURNING TokenVer', [hash, req.uid]);
+        estadoCache.delete(req.uid);
+        // Las demás sesiones abiertas dejan de valer; este dispositivo recibe un token nuevo
+        res.json({ success: true, token: firmarToken(req.uid, up.rows[0].tokenver) });
     } catch (error) {
         falla(res, error, 'Error al cambiar la contraseña');
     }
@@ -1135,6 +1150,32 @@ app.put('/api/gimnasio/miembros/:id/cuota', soloRol('dueno'), async (req, res) =
         estadoCache.delete(m.id);
         res.json({ success: true });
     } catch (err) { falla(res, err, 'No se pudo actualizar la cuota'); }
+});
+
+// Reseteo de contraseña por el gimnasio: genera una clave temporal que se muestra una sola vez
+// y obliga al usuario a elegir una nueva al ingresar. El dueño puede resetear alumnos y profesores
+// de su gimnasio; el profesor, solo a sus alumnos asignados.
+const ALFABETO_CLAVE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sin 0/O, 1/I/L para evitar confusiones
+const claveTemporal = () => Array.from({ length: 8 }, () => ALFABETO_CLAVE[crypto.randomInt(ALFABETO_CLAVE.length)]).join('');
+app.post('/api/gimnasio/miembros/:id/reset-clave', soloRol('dueno', 'profesor'), async (req, res) => {
+    try {
+        const k = tocar('rc:' + req.uid, 60 * 60 * 1000);
+        if (k.n > 30) return res.status(429).json({ error: 'Demasiados reseteos. Esperá un rato.' });
+        const id = entero(req.params.id, 1, 2147483647);
+        if (id === null || id === req.uid) return res.status(404).json({ error: 'Miembro no encontrado.' });
+        const r = await pool.query('SELECT Id, Rol, ProfesorId FROM Usuarios WHERE Id = $1 AND GimnasioId = $2', [id, req.gid]);
+        const m = r.rows[0];
+        const rolM = m ? (m.rol || m.Rol) : null;
+        const permitido = m && ((req.rol === 'dueno' && (rolM === 'alumno' || rolM === 'profesor'))
+            || (req.rol === 'profesor' && rolM === 'alumno' && Number(m.profesorid || m.ProfesorId) === Number(req.uid)));
+        if (!permitido) return res.status(404).json({ error: 'Miembro no encontrado.' });
+        const clave = claveTemporal();
+        const hash = await bcrypt.hash(clave, 10);
+        await pool.query('UPDATE Usuarios SET Password = $1, TokenVer = TokenVer + 1, DebeCambiarClave = true WHERE Id = $2', [hash, id]);
+        estadoCache.delete(id);
+        res.set('Cache-Control', 'no-store');
+        res.json({ success: true, clave });
+    } catch (err) { falla(res, err, 'No se pudo resetear la contraseña'); }
 });
 
 app.put('/api/gimnasio/miembros/:id/baja', soloRol('dueno'), async (req, res) => {
