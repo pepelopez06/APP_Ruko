@@ -56,6 +56,8 @@ const listo = (async () => {
     }
     try {
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Foto TEXT');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS AceptoVersion TEXT');
+        await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS AceptoEn TIMESTAMPTZ');
         await pool.query('ALTER TABLE Usuarios ADD COLUMN IF NOT EXISTS Config TEXT');
     } catch (e) { console.error('No se pudieron revisar las columnas de Usuarios:', e.message); }
     // Gimnasios: cada uno tiene un código; los usuarios pueden pertenecer a uno o a ninguno (independientes)
@@ -217,17 +219,24 @@ const normalizarUsuario = (u) => {
         objetivo, Objetivo: objetivo,
         foto, Foto: foto,
         gimnasio: (u.gimnasioid || u.GimnasioId) ? { id: u.gimnasioid || u.GimnasioId, nombre: u.gimnasionombre || u.GimnasioNombre, activo: (u.gimnasioactivo !== undefined ? u.gimnasioactivo : u.GimnasioActivo) !== false } : null,
+        aceptoVersion: u.aceptoversion || u.AceptoVersion || null,
         rol, baja: !!(u.baja || u.Baja), cuotaHasta: cuotaTxt || null, cuotaEstado, graciaRestante,
         acceso: true
     };
 };
 const HOY_SQL = "(now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date";
-const COLUMNAS_USUARIO = "Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, Rol, Baja, "
+const COLUMNAS_USUARIO = "Id, Nombre, Peso, Altura, Edad, Actividad, Objetivo, Foto, GimnasioId, Rol, Baja, AceptoVersion, "
     + "to_char(CuotaHasta, 'YYYY-MM-DD') AS CuotaTxt, "
     + "(CASE WHEN CuotaHasta IS NULL THEN NULL ELSE (" + HOY_SQL + " - CuotaHasta) END) AS Atraso, "
     + "(SELECT g.DiasGracia FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS Gracia, "
     + "(SELECT g.Nombre FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioNombre, "
     + "(SELECT g.Activo FROM Gimnasios g WHERE g.Id = Usuarios.GimnasioId) AS GimnasioActivo";
+
+// Versión vigente de los Términos y la Política de privacidad. Si se cambia el texto en index.html,
+// se cambia también acá y todos los usuarios deben volver a aceptar.
+const LEGAL_VERSION = '2026-12-24';
+const CONTACTO = 'contacto.ruko@gmail.com';
+const aceptoLegal = (b) => b && b.aceptaTerminos === true && b.consentimientoSalud === true && b.version === LEGAL_VERSION;
 
 const falla = (res, err, mensaje, codigo = 500) => {
     console.error(mensaje + ':', err && err.message ? err.message : err);
@@ -264,6 +273,9 @@ app.post('/api/register', async (req, res) => {
         if (password.length < 6 || password.length > 64) {
             return res.status(400).json({ error: 'La contraseña debe tener entre 6 y 64 caracteres.' });
         }
+        if (!aceptoLegal(req.body)) {
+            return res.status(400).json({ error: 'Para registrarte tenés que aceptar los Términos y la Política de privacidad y dar tu consentimiento. Si ya los aceptaste, recargá la página.' });
+        }
         const codigoTexto = typeof req.body.codigo === 'string' ? req.body.codigo.trim() : '';
         if (!codigoTexto) return res.status(400).json({ error: 'Ingresá el código de tu gimnasio.' });
         tocar(claveReg, 60 * 60 * 1000);
@@ -282,8 +294,8 @@ app.post('/api/register', async (req, res) => {
 
         const hash = await bcrypt.hash(password, 10);
         await pool.query(
-            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo, GimnasioId) VALUES ($1, $2, 75, 175, 20, 1.55, $3, $4)',
-            [nombre, hash, 'mantenimiento', gimnasio.id]
+            'INSERT INTO Usuarios (Nombre, Password, Peso, Altura, Edad, Actividad, Objetivo, GimnasioId, AceptoVersion, AceptoEn) VALUES ($1, $2, 75, 175, 20, 1.55, $3, $4, $5, now())',
+            [nombre, hash, 'mantenimiento', gimnasio.id, LEGAL_VERSION]
         );
         res.json({ success: true, message: 'Usuario registrado correctamente' });
     } catch (err) {
@@ -391,8 +403,12 @@ app.use('/api', async (req, res, next) => {
         // Sin gimnasio (o con el gimnasio desactivado) solo se puede ver el perfil e ingresar un código
         const esPerfil = req.method === 'GET' && req.path === `/usuario/${uid}`;
         const esUnirse = req.method === 'PUT' && req.path === `/usuario/${uid}/gimnasio`;
+        // Derechos del titular y aceptación legal: siempre disponibles, aunque el gimnasio esté inactivo o haya baja
+        const esDerecho = (req.method === 'PUT' && req.path === `/usuario/${uid}/aceptar-terminos`)
+            || (req.method === 'GET' && req.path === `/usuario/${uid}/exportar`)
+            || (req.method === 'POST' && req.path === `/usuario/${uid}/eliminar`);
         if (esPerfil) estadoCache.delete(uid);
-        if (!esPerfil && !esUnirse) {
+        if (!esPerfil && !esUnirse && !esDerecho) {
             const e = await estadoDe(uid);
             if (e === null) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
             if (e !== 'OK') return res.status(403).json({ error: MENSAJES_GYM[e], codigo: e });
@@ -649,6 +665,75 @@ app.put('/api/usuario/:id/gimnasio', async (req, res) => {
     } catch (error) {
         falla(res, error, 'No se pudo unir al gimnasio');
     }
+});
+
+// ------------------------------------------
+// Aceptación legal, descarga de datos y eliminación de cuenta (derechos del titular, Ley 25.326)
+// ------------------------------------------
+app.put('/api/usuario/:id/aceptar-terminos', async (req, res) => {
+    try {
+        if (!aceptoLegal(req.body)) return res.status(400).json({ error: 'Tenés que aceptar los Términos, la Política de privacidad y dar tu consentimiento. Si ya los aceptaste, recargá la página.' });
+        await pool.query('UPDATE Usuarios SET AceptoVersion = $1, AceptoEn = now() WHERE Id = $2', [LEGAL_VERSION, req.uid]);
+        estadoCache.delete(req.uid);
+        res.json({ success: true });
+    } catch (error) { falla(res, error, 'No se pudo guardar la aceptación'); }
+});
+
+app.get('/api/usuario/:id/exportar', async (req, res) => {
+    try {
+        const clave = 'exp:' + req.uid;
+        const c = tocar(clave, 60 * 60 * 1000);
+        if (c.n > 10) return res.status(429).json({ error: 'Descargaste tus datos muchas veces. Probá más tarde.' });
+        const q = (sql) => pool.query(sql, [req.uid]).then(r => r.rows);
+        const [u, rutinas, asistencia, consumo, historial, plantillas] = await Promise.all([
+            pool.query('SELECT ' + COLUMNAS_USUARIO + ' FROM Usuarios WHERE Id = $1', [req.uid]),
+            q('SELECT DiaSemana, NombreEjercicio, SetsJson FROM RutinasEntrenamiento WHERE UsuarioId = $1 ORDER BY DiaSemana, Id'),
+            q('SELECT to_char(Fecha, \'YYYY-MM-DD\') AS Fecha, Asistio FROM AsistenciaGimnasio WHERE UsuarioId = $1 ORDER BY Fecha'),
+            q('SELECT to_char(Fecha, \'YYYY-MM-DD\') AS Fecha, Nombre, MedidaTexto, Calorias, Proteinas, Carbohidratos, Grasas FROM ConsumoNutricional WHERE UsuarioId = $1 ORDER BY Fecha, Id'),
+            q('SELECT to_char(Fecha, \'YYYY-MM-DD\') AS Fecha, Ejercicio, PesoMaximo FROM HistorialCargas WHERE UsuarioId = $1 ORDER BY Fecha'),
+            q('SELECT Nombre, Dias FROM PlantillasRutina WHERE UsuarioId = $1 ORDER BY Id')
+        ]);
+        if (!u.rows[0]) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        const p = normalizarUsuario(u.rows[0]);
+        res.json({
+            generadoEn: new Date().toISOString(),
+            version: LEGAL_VERSION,
+            perfil: { nombre: p.nombre, peso: p.peso, altura: p.altura, edad: p.edad, actividad: p.actividad, objetivo: p.objetivo, rol: p.rol, gimnasio: p.gimnasio ? p.gimnasio.nombre : null, cuotaHasta: p.cuotaHasta, baja: p.baja, tieneFoto: !!p.foto },
+            rutinas, asistencia, consumo, historialCargas: historial,
+            rutinasGuardadas: plantillas.map(x => ({ nombre: x.nombre || x.Nombre, dias: JSON.parse(x.dias || x.Dias) }))
+        });
+    } catch (error) { falla(res, error, 'No se pudieron preparar tus datos'); }
+});
+
+app.post('/api/usuario/:id/eliminar', async (req, res) => {
+    let client;
+    try {
+        const clave = 'del:' + req.uid;
+        const c = consultar(clave);
+        if (c && c.n >= 5) return res.status(429).json({ error: 'Demasiados intentos. Probá más tarde.' });
+        const password = typeof req.body.password === 'string' ? req.body.password : '';
+        const r = await pool.query('SELECT Password, Rol FROM Usuarios WHERE Id = $1', [req.uid]);
+        if (!r.rows[0]) return res.status(401).json({ error: 'Iniciá sesión de nuevo.', codigo: 'TOKEN' });
+        const ok = password.length > 0 && password.length <= 200 && await bcrypt.compare(password, r.rows[0].password || r.rows[0].Password);
+        if (!ok) { tocar(clave, VENTANA_LOGIN); return res.status(400).json({ error: 'Contraseña incorrecta.' }); }
+        if ((r.rows[0].rol || r.rows[0].Rol) === 'dueno') {
+            return res.status(400).json({ error: 'Las cuentas de dueño de gimnasio no se eliminan desde la app. Escribinos a ' + CONTACTO + '.' });
+        }
+        client = await pool.connect();
+        await client.query('BEGIN');
+        for (const t of ['RutinasEntrenamiento', 'AsistenciaGimnasio', 'ConsumoNutricional', 'HistorialCargas', 'PlantillasRutina']) {
+            await client.query('DELETE FROM ' + t + ' WHERE UsuarioId = $1', [req.uid]);
+        }
+        await client.query('UPDATE Usuarios SET ProfesorId = NULL WHERE ProfesorId = $1', [req.uid]);
+        await client.query('DELETE FROM Usuarios WHERE Id = $1', [req.uid]);
+        await client.query('COMMIT');
+        estadoCache.delete(req.uid);
+        limpiar(clave);
+        res.json({ success: true });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        falla(res, error, 'No se pudo eliminar la cuenta');
+    } finally { if (client) client.release(); }
 });
 
 app.put('/api/usuario/:id/password', async (req, res) => {
