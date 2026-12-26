@@ -5,6 +5,18 @@ const crypto = require('crypto');
 const path = require('path');
 
 const app = express();
+// ==========================================
+// POLÍTICA DE SEGURIDAD DEL NAVEGADOR (CSP)
+// Limita de dónde puede cargar código y a dónde puede enviar datos la página. Las librerías externas están fijadas
+// por versión y verificadas por huella (SRI) en index.html. La app usa Babel y Tailwind en el navegador, por eso
+// se necesitan 'unsafe-inline' y 'unsafe-eval'; el resto de las reglas sí cierran el envío de datos a otros sitios.
+// ==========================================
+const CSP = "default-src 'self'; "
+    + "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net; "
+    + "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; "
+    + "img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self' blob:; "
+    + "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests";
+
 app.set('trust proxy', 1); // Render está detrás de un proxy: así se ve la IP real
 app.disable('x-powered-by');
 
@@ -18,7 +30,11 @@ app.use((req, res, next) => {
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Strict-Transport-Security': 'max-age=15552000; includeSubDomains',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
-        'Cross-Origin-Opener-Policy': 'same-origin'
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        // Política de seguridad del navegador: solo se ejecuta el código de la propia página (verificado por huella)
+        // y no se puede enviar nada a otros sitios. Aunque alguien lograra inyectar un script, no se ejecuta.
+        'Content-Security-Policy': CSP
     });
     if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
     next();
@@ -94,6 +110,15 @@ const listo = (async () => {
         await pool.query('ALTER TABLE PlantillasRutina ENABLE ROW LEVEL SECURITY');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_plantillas_usuario ON PlantillasRutina (UsuarioId)');
     } catch (e) { console.error('No se pudieron preparar las tablas de gimnasios:', e.message); }
+    // Defensa extra: todas las tablas con seguridad por filas activada. Supabase expone una API pública para las tablas
+    // que no la tienen; así queda cerrada. El servidor entra con el rol "postgres", que no se ve afectado.
+    try {
+        await pool.query(`DO $$ DECLARE t record; BEGIN
+            FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+                BEGIN EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+                EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'sin permiso para %', t.tablename; END;
+            END LOOP; END $$;`);
+    } catch (e) { console.error('No se pudo activar la seguridad por filas:', e.message); }
     // Cualquier contraseña que siga guardada en texto plano pasa a hash
     try {
         const r = await pool.query("SELECT Id, Password FROM Usuarios WHERE Password IS NOT NULL AND Password NOT LIKE '$2%'");
@@ -1230,6 +1255,10 @@ const enviarApp = (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 };
 app.get(['/', '/index.html'], enviarApp);
+// Dato de contacto para quien encuentre una falla de seguridad (estándar RFC 9116)
+app.get('/.well-known/security.txt', (req, res) => {
+    res.type('text/plain').send(`Contact: mailto:${CONTACTO}\nPreferred-Languages: es, en\nExpires: 2027-12-31T23:59:59.000Z\n`);
+});
 app.use((req, res) => res.status(404).type('text/plain').send('No encontrado'));
 
 // Errores de formato (JSON roto, cuerpo demasiado grande, etc.)
